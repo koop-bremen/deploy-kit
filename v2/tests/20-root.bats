@@ -386,3 +386,14 @@ H
   [ "$(stat -c '%U %a' /srv/deploy-kit/v2/demo/angewendet)" = "root 644" ]
 }
 
+@test "[gleicher-tag] gleiches Tag mit anderem, gültig signiertem Inhalt → Abbruch, alter Inhalt bleibt" {
+  deploy_ok v1.0.0
+  cp /srv/deploy-kit/v2/demo/releases/v1.0.0/app.tar.gz "$W/alt.tar.gz"
+  release v1.0.0 --groesse 99 --name anders; S="$(staging v1.0.0 "$W/work/anders")"
+  : > "$W/log"
+  run root_v2 "$S"
+  erwarte 25 "v1.0.0 ist bereits aktiv, aber mit anderem Inhalt"
+  cmp /srv/deploy-kit/v2/demo/releases/v1.0.0/app.tar.gz "$W/alt.tar.gz"
+  [ ! -s "$W/log" ]
+}
+
