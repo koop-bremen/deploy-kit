@@ -46,6 +46,7 @@
 +	signers-rechte	20-root	entferne	(zusätzlich) allowed_signers für andere schreibbar
 +	staging-weg	10-ssh	entferne	(zusätzlich) staging wird immer entfernt
 +	install-trocken	30-install	sed:v2/server/install-v2.sh:s/^mach() { schritt "\$\*"; if \[\[ \$AUSFUEHREN -eq 1 \]\]; then "\$@"; fi; }$/mach() { schritt "$*"; "$@"; }/	(zusätzlich) Trockenlauf ändert nichts
-+	hook-sperre	20-root	sed:v2/server/deploy-kit-v2:s/ 9>&-$//	(Prüfrunde 1, M1) Sperre wird nicht an Hooks vererbt
++	hook-sperre	20-root	sed:v2/server/deploy-kit-v2:s/ 9>&- || rc/ || rc/	(Prüfrunde 1, M1) Sperre wird nicht an Hooks vererbt
 +	replay	20-root	entferne	(Prüfrunde 1, M2) Manifest wirkt höchstens einmal (kein Wiedereinspielen)
 +	gleicher-tag	20-root	entferne	(Prüfrunde 1, N7) gleiches Tag mit anderem Inhalt → Abbruch
++	hook-ausgabe	20-root	sed:v2/server/deploy-kit-v2:s# > "$aus" 2>\&1 9>\&- # 9>\&- #	(Prüfrunde 1, N4) Hook-Ausgabe nur an logger

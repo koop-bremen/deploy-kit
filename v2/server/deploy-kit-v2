@@ -155,11 +155,17 @@ mv -T "$EINGANG" "$REL/$TAG"
 trap '' EXIT
 
 hook() { # $1 apply|healthcheck, $2 Tag
-  local prog="$CONF_apply_hook" zeit="$CONF_apply_timeout"
+  local prog="$CONF_apply_hook" zeit="$CONF_apply_timeout" aus rc=0
   if [[ "$1" == healthcheck ]]; then prog="$CONF_healthcheck_hook"; zeit="$CONF_healthcheck_timeout"; fi
   local umgebung=(PATH="$PATH" LC_ALL=C DEPLOY_KIT_APP="$DK_APP" DEPLOY_KIT_RELEASE="$2")
+  # Ausgabe des Hooks nur ins Journal (logger), nie an den Aufrufer (CI-Log): sie kann Geheimnisse enthalten.
   # 9>&-: die Sperre (fd 9) nicht vererben, sonst hält ein Hintergrundprozess des Hooks sie über den Deploy hinaus.
-  env -i "${umgebung[@]}" timeout --kill-after=10 "$zeit" "$prog" "$REL/$2" < /dev/null 9>&-
+  aus="$(mktemp)"
+  env -i "${umgebung[@]}" timeout --kill-after=10 "$zeit" "$prog" "$REL/$2" < /dev/null > "$aus" 2>&1 9>&- || rc=$?
+  head -c 65536 "$aus" | sed "s/^/$1 $2: /" | logger -t deploy-kit-v2 2>/dev/null || true
+  rm -f -- "$aus"
+  (( rc == 0 )) || dk_log "$1-Hook für $2 endete mit Exit $rc (Ausgabe im Journal)"
+  return "$rc"
 }
 
 ende() { # $1 Ergebnis, $2 Exit-Code

@@ -397,3 +397,22 @@ H
   [ ! -s "$W/log" ]
 }
 
+@test "[hook-ausgabe] Hook-Ausgabe geht nur an logger, nicht an den Aufrufer" {
+  cp -a /usr/bin/logger "$BATS_TEST_TMPDIR/logger.orig"
+  printf '#!/bin/sh\n{ echo "ARGS: $*"; cat; } >> %s/logger.log\n' "$W" > /usr/bin/logger; chmod 0755 /usr/bin/logger
+  cat > "$HOOKS/apply" <<H
+#!/bin/sh
+echo "GEHEIM-AUS-HOOK=synthetisch123"
+echo "STDERR-AUS-HOOK" >&2
+exit 0
+H
+  chmod 0755 "$HOOKS/apply"
+  release v1.0.0; nutzlast "$W/work/v1.0.0"
+  run ssh_v2 "deploy v1.0.0" "$W/work/v1.0.0.tar"
+  cp -a "$BATS_TEST_TMPDIR/logger.orig" /usr/bin/logger
+  erwarte 0 "ergebnis=erfolgreich"
+  [[ "$output" != *"GEHEIM-AUS-HOOK"* && "$output" != *"STDERR-AUS-HOOK"* ]]
+  grep -q "GEHEIM-AUS-HOOK=synthetisch123" "$W/logger.log"
+  grep -q "STDERR-AUS-HOOK" "$W/logger.log"
+}
+
