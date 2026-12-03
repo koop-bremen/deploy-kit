@@ -332,3 +332,149 @@ setup() { standard_setup; }
   [ "$(aktuell)" = releases/v1.3.0 ]
   [ "$(vorher)" = releases/v1.2.0 ]
 }
+
+# ---------------------------------------------------------------- Nachbesserung Prüfrunde 1
+@test "[hook-sperre] Hintergrundprozess eines Hooks hält die Sperre nicht (zweiter Deploy geht durch)" {
+  deploy_ok v1.0.0
+  cat > "$HOOKS/apply" <<H
+#!/bin/sh
+echo "apply \$DEPLOY_KIT_RELEASE \$1" >> $W/log
+if [ "\$DEPLOY_KIT_RELEASE" = v1.1.0 ]; then sleep 30 >/dev/null 2>&1 & fi
+exit 0
+H
+  chmod 0755 "$HOOKS/apply"
+  release v1.1.0; S="$(staging v1.1.0 "$W/work/v1.1.0")"
+  run root_v2 "$S"; erwarte 0 "ergebnis=erfolgreich"
+  release v1.2.0; S2="$(staging v1.2.0 "$W/work/v1.2.0")"
+  run root_v2 "$S2"
+  pkill -x sleep || true
+  erwarte 0 "ergebnis=erfolgreich"
+  [ "$(aktuell)" = releases/v1.2.0 ]
+}
+
+@test "[replay] gültiges rollback-Manifest nach neuerem Deploy erneut eingespielt → abgelehnt" {
+  deploy_ok v1.0.0; deploy_ok v1.1.0
+  release v1.0.0 --rollback --name rb; nutzlast "$W/work/rb"
+  run ssh_v2 "deploy v1.0.0" "$W/work/rb.tar"; erwarte 0 "ergebnis=erfolgreich"
+  deploy_ok v1.2.0
+  run ssh_v2 "deploy v1.0.0" "$W/work/rb.tar"
+  erwarte 24 "Manifest wurde bereits angewendet"
+  [ "$(aktuell)" = releases/v1.2.0 ]
+}
+@test "[replay] zurückgenommenes neueres Release erneut eingespielt → abgelehnt" {
+  deploy_ok v1.0.0; deploy_ok v1.1.0
+  cp "$W/work/v1.1.0.tar" "$W/v110.tar"
+  release v1.0.0 --rollback --name rb; nutzlast "$W/work/rb"
+  run ssh_v2 "deploy v1.0.0" "$W/work/rb.tar"; erwarte 0 "ergebnis=erfolgreich"
+  run ssh_v2 "deploy v1.1.0" "$W/v110.tar"
+  erwarte 24 "Manifest wurde bereits angewendet"
+  [ "$(aktuell)" = releases/v1.0.0 ]
+}
+@test "[replay] neu signiertes Manifest für dasselbe Release ist erlaubt; fehlgeschlagener Deploy darf wiederholt werden" {
+  deploy_ok v1.0.0; deploy_ok v1.1.0
+  release v1.0.0 --rollback --name rb; nutzlast "$W/work/rb"
+  run ssh_v2 "deploy v1.0.0" "$W/work/rb.tar"; erwarte 0 "ergebnis=erfolgreich"
+  # bewusst neu signiert (anderes not_after) → neues Manifest, wirkt
+  release v1.1.0 --not-after 2099-01-01T00:00:00Z --name neu; nutzlast "$W/work/neu"
+  run ssh_v2 "deploy v1.1.0" "$W/work/neu.tar"; erwarte 0 "ergebnis=erfolgreich"
+  # healthcheck scheitert → Rückweg; dasselbe Manifest danach erneut → erlaubt
+  touch "$W/fail-health-v1.2.0"
+  release v1.2.0; nutzlast "$W/work/v1.2.0"
+  run ssh_v2 "deploy v1.2.0" "$W/work/v1.2.0.tar"; erwarte 42 "healthcheck-fehler"
+  rm -f "$W/fail-health-v1.2.0"
+  run ssh_v2 "deploy v1.2.0" "$W/work/v1.2.0.tar"; erwarte 0 "ergebnis=erfolgreich"
+  [ "$(stat -c '%U %a' /srv/deploy-kit/v2/demo/angewendet)" = "root 644" ]
+}
+
+@test "[gleicher-tag] gleiches Tag mit anderem, gültig signiertem Inhalt → Abbruch, alter Inhalt bleibt" {
+  deploy_ok v1.0.0
+  cp /srv/deploy-kit/v2/demo/releases/v1.0.0/app.tar.gz "$W/alt.tar.gz"
+  release v1.0.0 --groesse 99 --name anders; S="$(staging v1.0.0 "$W/work/anders")"
+  : > "$W/log"
+  run root_v2 "$S"
+  erwarte 25 "v1.0.0 ist bereits aktiv, aber mit anderem Inhalt"
+  cmp /srv/deploy-kit/v2/demo/releases/v1.0.0/app.tar.gz "$W/alt.tar.gz"
+  [ ! -s "$W/log" ]
+}
+
+@test "[hook-ausgabe] Hook-Ausgabe geht nur an logger, nicht an den Aufrufer" {
+  cp -a /usr/bin/logger "$BATS_TEST_TMPDIR/logger.orig"
+  printf '#!/bin/sh\n{ echo "ARGS: $*"; cat; } >> %s/logger.log\n' "$W" > /usr/bin/logger; chmod 0755 /usr/bin/logger
+  cat > "$HOOKS/apply" <<H
+#!/bin/sh
+echo "GEHEIM-AUS-HOOK=synthetisch123"
+echo "STDERR-AUS-HOOK" >&2
+exit 0
+H
+  chmod 0755 "$HOOKS/apply"
+  release v1.0.0; nutzlast "$W/work/v1.0.0"
+  run ssh_v2 "deploy v1.0.0" "$W/work/v1.0.0.tar"
+  cp -a "$BATS_TEST_TMPDIR/logger.orig" /usr/bin/logger
+  erwarte 0 "ergebnis=erfolgreich"
+  [[ "$output" != *"GEHEIM-AUS-HOOK"* && "$output" != *"STDERR-AUS-HOOK"* ]]
+  grep -q "GEHEIM-AUS-HOOK=synthetisch123" "$W/logger.log"
+  grep -q "STDERR-AUS-HOOK" "$W/logger.log"
+}
+
+@test "[hook-symlink] Hook unter einem Symlink-Pfad → abgelehnt, Meldung nennt den Grund" {
+  mkdir -p /opt/dk-echt; cp "$HOOKS/apply" /opt/dk-echt/apply; ln -sfn /opt/dk-echt /opt/dk-link
+  conf_setze apply_hook /opt/dk-link/apply
+  release v1.0.0; S="$(staging v1.0.0 "$W/work/v1.0.0")"
+  run root_v2 "$S"
+  rm -rf /opt/dk-link /opt/dk-echt
+  erwarte 40 "apply_hook /opt/dk-link/apply liegt unter einem Symlink"
+  [ ! -s "$W/log" ]
+}
+
+# Signiertes, aber fehlerhaftes Manifest: $1 jq-Ausdruck auf manifest.json; Ergebnis in $W/work/v1.0.0
+manifest_kaputt() {
+  release v1.0.0; local D="$W/work/v1.0.0"
+  jq -c "$1" "$D/manifest.json" > "$D/m"; mv "$D/m" "$D/manifest.json"
+  signiere "$D"; chmod a+r "$D/manifest.json" "$D/manifest.sig"
+}
+@test "[manifest-objekt] Manifest ist kein JSON-Objekt → abgelehnt" {
+  manifest_kaputt '[.]'
+  S="$(staging v1.0.0 "$W/work/v1.0.0")"; run root_v2 "$S"
+  erwarte 21 "Manifest ist kein JSON-Objekt"
+}
+@test "[manifest-felder] unbekanntes Feld im Manifest → abgelehnt" {
+  manifest_kaputt '.extra = 1'
+  S="$(staging v1.0.0 "$W/work/v1.0.0")"; run root_v2 "$S"
+  erwarte 21 "Manifest enthält unbekannte Felder"
+}
+@test "[manifest-commit] Commit nicht 40 Hex-Zeichen → abgelehnt" {
+  manifest_kaputt '.commit = "abc123"'
+  S="$(staging v1.0.0 "$W/work/v1.0.0")"; run root_v2 "$S"
+  erwarte 21 "Manifest-Commit ungültig"
+}
+@test "[manifest-not-after] not_after nicht im Format YYYY-MM-DDTHH:MM:SSZ → abgelehnt" {
+  manifest_kaputt '.not_after = "2099-01-01"'
+  S="$(staging v1.0.0 "$W/work/v1.0.0")"; run root_v2 "$S"
+  erwarte 21 "not_after ungültig"
+}
+@test "[manifest-rollback] rollback nicht true/false → abgelehnt" {
+  manifest_kaputt '.rollback = "ja"'
+  S="$(staging v1.0.0 "$W/work/v1.0.0")"; run root_v2 "$S"
+  erwarte 21 "rollback muss true/false sein"
+}
+@test "[manifest-dateiliste] Dateiliste leer, mit Zusatzfeld oder doppeltem Namen → abgelehnt" {
+  manifest_kaputt '.files = []'
+  S="$(staging v1.0.0 "$W/work/v1.0.0")"; run root_v2 "$S"
+  erwarte 21 "Dateiliste im Manifest ungültig"
+  manifest_kaputt '.files[0].mode = "0755"'
+  S="$(staging v1.0.0 "$W/work/v1.0.0")"; run root_v2 "$S"
+  erwarte 21 "Dateiliste im Manifest ungültig"
+  manifest_kaputt '.files += [.files[0]]'
+  S="$(staging v1.0.0 "$W/work/v1.0.0")"; run root_v2 "$S"
+  erwarte 21 "Dateiliste im Manifest ungültig"
+}
+@test "[manifest-dateiname] unzulässiger Dateiname im Manifest → abgelehnt" {
+  manifest_kaputt '.files[0].name = "../app.tar.gz"'
+  S="$(staging v1.0.0 "$W/work/v1.0.0")"; run root_v2 "$S"
+  erwarte 21 "unzulässiger Dateiname im Manifest"
+}
+@test "[manifest-pruefsumme] Prüfsumme nicht 64 kleine Hex-Zeichen → abgelehnt" {
+  manifest_kaputt '.files[0].sha256 |= ascii_upcase'
+  S="$(staging v1.0.0 "$W/work/v1.0.0")"; run root_v2 "$S"
+  erwarte 21 "Prüfsumme/Größe im Manifest ungültig"
+}

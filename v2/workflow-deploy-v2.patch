@@ -1,9 +1,9 @@
 diff --git a/.github/workflows/deploy-v2.yml b/.github/workflows/deploy-v2.yml
 new file mode 100644
-index 0000000..4526690
+index 0000000..6a5e021
 --- /dev/null
 +++ b/.github/workflows/deploy-v2.yml
-@@ -0,0 +1,114 @@
+@@ -0,0 +1,119 @@
 +# deploy-kit v2 – wiederverwendbarer Deploy-Workflow (Spezifikation 3.7).
 +# Transportiert ein von Hendrik signiertes Release (manifest.json, manifest.sig, Artefakte) per SSH über den
 +# Sprungrechner (Konto ci-jump) an den Forced Command deploy-kit-ssh-v2 des Ziels. Die Freigabe prüft der Server
@@ -36,7 +36,12 @@ index 0000000..4526690
 +    if: github.triggering_actor == 'koop-bremen'
 +    runs-on: ubuntu-latest
 +    environment: ${{ inputs.environment }}
-+    timeout-minutes: 20
++    # Gekoppelt an die Zeitlimits am Server (apps/<app>.conf, Standard apply_timeout=600, healthcheck_timeout=120):
++    # schlimmster Fall = apply + healthcheck + Rückweg (apply + healthcheck des vorigen Stands), je +10 s kill-after
++    # = 2 × (600 + 120) + 4 × 10 s ≈ 24,7 min, dazu Laden und Übertragen der Nutzlast. 35 min, damit der Job nicht
++    # abbricht, während der Server noch arbeitet (CI-Status ≠ Serverzustand). Wer die Zeitlimits erhöht, erhöht
++    # diesen Wert mit: timeout-minutes ≥ (2 × (apply_timeout + healthcheck_timeout) + 40) / 60 + 10.
++    timeout-minutes: 35
 +    concurrency:
 +      group: deploy-kit-v2-${{ inputs.app }}-${{ inputs.environment }}
 +      cancel-in-progress: false

@@ -8,7 +8,8 @@
 # Vertrauensanker: /etc/deploy-kit/v2/allowed_signers und /etc/deploy-kit/v2/apps/<app>.conf (root, 0644).
 #
 # Exit-Codes: 2 Aufruf, 10 Konfiguration, 11 Aufrufer, 12 stagingdir, 20 Signatur, 21 Manifest,
-#   22 abgelaufen, 23 Downgrade, 30 Inhalt, 31 Größe, 32 Prüfsumme/Größe, 40 Hook unsicher,
+#   22 abgelaufen, 23 Downgrade, 24 Manifest bereits angewendet, 25 gleiches Release mit anderem Inhalt,
+#   30 Inhalt, 31 Größe, 32 Prüfsumme/Größe, 40 Hook unsicher,
 #   41 apply fehlgeschlagen (zurückgesetzt), 42 healthcheck fehlgeschlagen (zurückgesetzt),
 #   43 Rückweg fehlgeschlagen (Handarbeit nötig), 60 anderer Deploy läuft.
 set -euo pipefail
@@ -36,6 +37,10 @@ TAG="${BASH_REMATCH[1]}"
 
 # ---------------------------------------------------------------- Hooks und Vertrauensanker
 hook_ok() { [[ -f "$1" && -x "$1" ]] && dk_root_safe_pfad "$1"; }
+# Symlinks im Pfad (z. B. /bin → usr/bin) lehnt dk_root_safe_pfad ab; hier nur eine verständliche Meldung dazu.
+hook_ohne_symlink() { [[ ! -e "$1" || "$(realpath -e -- "$1")" == "$1" ]] || dk_die "$2 $1 liegt unter einem Symlink ($(realpath -e -- "$1")) – Hooks müssen unter einem Pfad ohne Symlink liegen, z. B. /usr/local/sbin/" 40; }
+hook_ohne_symlink "$CONF_apply_hook" apply_hook  # PRUEFUNG:hook-symlink
+hook_ohne_symlink "$CONF_healthcheck_hook" healthcheck_hook  # PRUEFUNG:hook-symlink
 hook_ok "$CONF_apply_hook" || dk_die "apply_hook muss eine ausführbare, root-eigene, nur für root schreibbare Datei sein" 40  # PRUEFUNG:hook-apply
 hook_ok "$CONF_healthcheck_hook" || dk_die "healthcheck_hook muss eine ausführbare, root-eigene, nur für root schreibbare Datei sein" 40  # PRUEFUNG:hook-health
 SIGNERS="$DK_ETC/allowed_signers"
@@ -81,31 +86,31 @@ signatur_ok || dk_die "Signatur ungültig (Schlüssel, Signer oder Namespace dep
 
 # ---------------------------------------------------------------- Manifest
 M="$EINGANG/manifest.json"
-jq -e 'type == "object"' "$M" >/dev/null 2>&1 || dk_die "Manifest ist kein JSON-Objekt" 21
-jq -e '(keys - ["app","commit","created_at","files","format","not_after","release","rollback"]) == []' "$M" >/dev/null \
-  || dk_die "Manifest enthält unbekannte Felder" 21
+FELDER='["app","commit","created_at","files","format","not_after","release","rollback"]'
+DATEILISTE_OK='(.files | type) == "array" and (.files | length) > 0 and all(.files[];
+    type == "object" and (keys == ["name","sha256","size"]) and (.name | type) == "string"
+    and (.sha256 | type) == "string" and (.size | type) == "number" and .size >= 0 and .size == (.size | floor))
+  and ([.files[].name] | length) == ([.files[].name] | unique | length)'
+jq -e 'type == "object"' "$M" >/dev/null 2>&1 || dk_die "Manifest ist kein JSON-Objekt" 21  # PRUEFUNG:manifest-objekt
+jq -e "(keys - $FELDER) == []" "$M" >/dev/null || dk_die "Manifest enthält unbekannte Felder" 21  # PRUEFUNG:manifest-felder
 IFS=$'\t' read -r M_FORMAT M_APP M_RELEASE M_COMMIT M_NOT_AFTER < <(
   jq -r '[.format, .app, .release, .commit, .not_after] | map(if type == "string" then . else "-" end) | @tsv' "$M")
 [[ "$M_FORMAT" == deploy-kit-v2 ]] || dk_die "Manifest-Format ist nicht deploy-kit-v2" 21  # PRUEFUNG:manifest-format
 [[ "$M_APP" == "$DK_APP" ]] || dk_die "Manifest gilt für eine andere App" 21  # PRUEFUNG:manifest-app
 [[ "$M_RELEASE" == "$TAG" ]] || dk_die "Manifest-Release passt nicht zum Tag $TAG" 21  # PRUEFUNG:manifest-release
-[[ "$M_COMMIT" =~ ^[0-9a-f]{40}$ ]] || dk_die "Manifest-Commit ungültig" 21
-[[ "$M_NOT_AFTER" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || dk_die "not_after ungültig" 21
+[[ "$M_COMMIT" =~ ^[0-9a-f]{40}$ ]] || dk_die "Manifest-Commit ungültig" 21  # PRUEFUNG:manifest-commit
+[[ "$M_NOT_AFTER" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || dk_die "not_after ungültig" 21  # PRUEFUNG:manifest-not-after
 NOT_AFTER_S="$(date -u -d "$M_NOT_AFTER" +%s 2>/dev/null)" || dk_die "not_after ungültig" 21
 (( $(date +%s) <= NOT_AFTER_S )) || dk_die "Manifest abgelaufen (not_after $M_NOT_AFTER)" 22  # PRUEFUNG:not-after
 ROLLBACK=false
-jq -e 'if has("rollback") then (.rollback | type) == "boolean" else true end' "$M" >/dev/null || dk_die "rollback muss true/false sein" 21
+jq -e 'if has("rollback") then (.rollback | type) == "boolean" else true end' "$M" >/dev/null || dk_die "rollback muss true/false sein" 21  # PRUEFUNG:manifest-rollback
 ROLLBACK="$(jq -r '.rollback // false' "$M")"  # PRUEFUNG:rollback-feld
-jq -e '(.files | type) == "array" and (.files | length) > 0 and all(.files[];
-        type == "object" and (keys == ["name","sha256","size"]) and (.name | type) == "string"
-        and (.sha256 | type) == "string" and (.size | type) == "number" and .size >= 0 and .size == (.size | floor))
-       and ([.files[].name] | length) == ([.files[].name] | unique | length)' "$M" >/dev/null \
-  || dk_die "Dateiliste im Manifest ungültig" 21
+jq -e "$DATEILISTE_OK" "$M" >/dev/null || dk_die "Dateiliste im Manifest ungültig" 21  # PRUEFUNG:manifest-dateiliste
 mapfile -t DATEIEN < <(jq -r '.files[] | [.name, .sha256, (.size | tostring)] | @tsv' "$M")
 for d in "${DATEIEN[@]}"; do
   IFS=$'\t' read -r n s g <<< "$d"
-  dk_name_ok "$n" || dk_die "unzulässiger Dateiname im Manifest" 21
-  [[ "$s" =~ ^[0-9a-f]{64}$ && "$g" =~ ^[0-9]+$ ]] || dk_die "Prüfsumme/Größe im Manifest ungültig" 21
+  dk_name_ok "$n" || dk_die "unzulässiger Dateiname im Manifest" 21  # PRUEFUNG:manifest-dateiname
+  [[ "$s" =~ ^[0-9a-f]{64}$ && "$g" =~ ^[0-9]+$ ]] || dk_die "Prüfsumme/Größe im Manifest ungültig" 21  # PRUEFUNG:manifest-pruefsumme
 done
 
 VORHANDEN="$(find "$EINGANG" -mindepth 1 -maxdepth 1 -printf '%f\n' | sort)"
@@ -123,10 +128,18 @@ done
 # true, wenn $1 < $2 (vX.Y.Z)
 aelter() { [[ "$1" != "$2" && "$(printf '%s\n%s\n' "${1#v}" "${2#v}" | sort -V | head -n1)" == "${1#v}" ]]; }
 CUR="$(dk_zeiger current)"; PREV="$(dk_zeiger previous)"
+inhalt() { jq -cS '{commit, files}' "$1" 2>/dev/null; }
 if [[ "$CUR" == "$TAG" ]]; then
+  [[ "$(inhalt "$M")" == "$(inhalt "$REL/$CUR/manifest.json")" ]] || dk_die "$TAG ist bereits aktiv, aber mit anderem Inhalt (Commit/Dateien) – nichts geändert; neuen Tag vergeben" 25  # PRUEFUNG:gleicher-tag
   dk_log "release=$TAG commit=$M_COMMIT ergebnis=unverändert (bereits aktiv) dauer=$(( $(date +%s) - BEGINN ))s"
   exit 0
 fi
+# Jedes signierte Manifest wirkt höchstens einmal (Schutz gegen Wiedereinspielen innerhalb von not_after).
+# Liste der sha256 erfolgreich angewendeter Manifeste, root-eigen in $BASE (siehe Ende).
+ANGEWENDET="$BASE/angewendet"
+M_SHA="$(sha256sum < "$M" | cut -d' ' -f1)"
+if [[ -e "$ANGEWENDET" ]] && ! dk_root_safe "$ANGEWENDET"; then dk_die "$ANGEWENDET muss root gehören und darf nur für root schreibbar sein" 10; fi
+if grep -qxF "$M_SHA" "$ANGEWENDET" 2>/dev/null; then dk_die "Manifest wurde bereits angewendet (sha256 $M_SHA) – für eine erneute Freigabe neu signieren" 24; fi  # PRUEFUNG:replay
 if [[ -n "$CUR" ]] && aelter "$TAG" "$CUR"; then
   [[ "$ROLLBACK" == true ]] || dk_die "$TAG ist älter als $CUR – nur mit signiertem \"rollback\": true" 23  # PRUEFUNG:downgrade
   dk_log "bewusst signierte Rückkehr von $CUR auf $TAG"
@@ -146,10 +159,17 @@ mv -T "$EINGANG" "$REL/$TAG"
 trap '' EXIT
 
 hook() { # $1 apply|healthcheck, $2 Tag
-  local prog="$CONF_apply_hook" zeit="$CONF_apply_timeout"
+  local prog="$CONF_apply_hook" zeit="$CONF_apply_timeout" aus rc=0
   if [[ "$1" == healthcheck ]]; then prog="$CONF_healthcheck_hook"; zeit="$CONF_healthcheck_timeout"; fi
-  env -i PATH="$PATH" LC_ALL=C DEPLOY_KIT_APP="$DK_APP" DEPLOY_KIT_RELEASE="$2" \
-    timeout --kill-after=10 "$zeit" "$prog" "$REL/$2" < /dev/null
+  local umgebung=(PATH="$PATH" LC_ALL=C DEPLOY_KIT_APP="$DK_APP" DEPLOY_KIT_RELEASE="$2")
+  # Ausgabe des Hooks nur ins Journal (logger), nie an den Aufrufer (CI-Log): sie kann Geheimnisse enthalten.
+  # 9>&-: die Sperre (fd 9) nicht vererben, sonst hält ein Hintergrundprozess des Hooks sie über den Deploy hinaus.
+  aus="$(mktemp)"
+  env -i "${umgebung[@]}" timeout --kill-after=10 "$zeit" "$prog" "$REL/$2" < /dev/null > "$aus" 2>&1 9>&- || rc=$?
+  head -c 65536 "$aus" | sed "s/^/$1 $2: /" | logger -t deploy-kit-v2 2>/dev/null || true
+  rm -f -- "$aus"
+  (( rc == 0 )) || dk_log "$1-Hook für $2 endete mit Exit $rc (Ausgabe im Journal)"
+  return "$rc"
 }
 
 ende() { # $1 Ergebnis, $2 Exit-Code
@@ -176,6 +196,7 @@ setze_zeiger previous "$CUR"
 hook apply "$TAG" || rueckweg apply 41  # PRUEFUNG:apply-rueckweg
 hook healthcheck "$TAG" || rueckweg healthcheck 42  # PRUEFUNG:health-rueckweg
 if [[ -n "$ALT" ]]; then rm -rf -- "$ALT"; fi
+printf '%s\n' "$M_SHA" >> "$ANGEWENDET"  # root, 0644 (umask 022)
 
 # ---------------------------------------------------------------- Aufbewahren
 mapfile -t ALLE < <(find "$REL" -mindepth 1 -maxdepth 1 -type d -name 'v*' -printf '%f\n' | grep -E "$DK_TAG_RE" | sort -V)

@@ -119,9 +119,20 @@ for h in "$APPLY" "$HEALTH"; do
   if [[ -f "$h" && -x "$h" ]] && dk_root_safe_pfad "$h"; then echo "= Hook $h in Ordnung"
   else echo "HINWEIS: Hook $h fehlt oder ist nicht root-eigen/ausführbar/nur für root schreibbar – Deploy bricht sonst ab"; fi
 done
-if ! grep -q "^$SIGNER " "$DK_ETC/allowed_signers" 2>/dev/null; then
-  echo "HINWEIS: $DK_ETC/allowed_signers braucht eine Zeile:"
-  echo "  $SIGNER namespaces=\"deploy-kit-v2@$APP\" <öffentlicher-signierschlüssel>"
+# Empfehlung: eine Zeile je Signer mit namespaces="deploy-kit-v2@*" (gilt für alle v2-Apps, nicht für v1).
+# Hinweis, solange keine Zeile des Signers den Namespace dieser App erlaubt.
+signer_zeile_da() {
+  local zeile ns
+  while IFS= read -r zeile; do
+    [[ "$zeile" == "$SIGNER "* && "$zeile" =~ namespaces=\"([^\"]*)\" ]] || continue
+    ns=",${BASH_REMATCH[1]},"
+    if [[ "$ns" == *",deploy-kit-v2@*,"* || "$ns" == *",deploy-kit-v2@$APP,"* ]]; then return 0; fi
+  done < "$DK_ETC/allowed_signers"
+  return 1
+}
+if ! signer_zeile_da 2>/dev/null; then  # PRUEFUNG:install-signers
+  echo "HINWEIS: $DK_ETC/allowed_signers braucht für $APP eine Zeile (empfohlen, gilt für alle v2-Apps):"
+  echo "  $SIGNER namespaces=\"deploy-kit-v2@*\" <öffentlicher-signierschlüssel>"
 fi
 echo "Vorlage für $HOME_DIR/.ssh/authorized_keys (Schlüssel setzt Hendrik):"
 echo "restrict,from=\"$SSH_FROM\",command=\"/usr/local/bin/deploy-kit-ssh-v2 $APP\" <öffentlicher-schlüssel>"

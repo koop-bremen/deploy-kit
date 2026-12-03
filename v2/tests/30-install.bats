@@ -128,3 +128,22 @@ setup() { schluessel; zuruecksetzen; hooks_anlegen; }
   run "$DK_SRC/v2/server/install-v2.sh" demo --deploy-user dk-demo --signer s --apply /a/../b --healthcheck /h
   [ "$status" -eq 2 ]
 }
+
+@test "[install-signers] Hinweis zu allowed_signers je App: fehlt die passende Zeile, kommt der Hinweis auch bei der zweiten App" {
+  INST --ausfuehren >/dev/null
+  # Zeile nur für demo (nicht die Empfehlung) → für die zweite App muss der Hinweis kommen
+  echo "test-signer namespaces=\"deploy-kit-v2@demo\" $(cat "$K/signer.pub")" > /etc/deploy-kit/v2/allowed_signers
+  run INST --ausfuehren
+  [[ "$output" != *"HINWEIS: /etc/deploy-kit/v2/allowed_signers"* ]]
+  run "$DK_SRC/v2/server/install-v2.sh" zweite --deploy-user dk-andere --signer test-signer \
+    --apply "$HOOKS/apply" --healthcheck "$HOOKS/health" --ausfuehren
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"HINWEIS: /etc/deploy-kit/v2/allowed_signers braucht für zweite eine Zeile"* ]]
+  [[ "$output" == *'test-signer namespaces="deploy-kit-v2@*" <öffentlicher-signierschlüssel>'* ]]
+  # empfohlene Zeile gilt für alle Apps → kein Hinweis
+  echo "test-signer namespaces=\"deploy-kit-v2@*\" $(cat "$K/signer.pub")" > /etc/deploy-kit/v2/allowed_signers
+  run "$DK_SRC/v2/server/install-v2.sh" zweite --deploy-user dk-andere --signer test-signer \
+    --apply "$HOOKS/apply" --healthcheck "$HOOKS/health" --ausfuehren
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"HINWEIS: /etc/deploy-kit/v2/allowed_signers"* ]]
+}
