@@ -13,8 +13,8 @@ Es gibt keine Downloads zur Laufzeit. deploy-kit v2 nutzt nur diese Bordmittel.
 
 ## 1. Repo auf das Ziel bringen
 
-Wie bei v1: Das Verzeichnis vom Laptop über falcon auf den Server kopieren (privates Repo, kein `git pull` dort),
-auf dem Stand des Tags `v2.0.0`.
+Wie bei v1: Das Verzeichnis vom Laptop über falcon auf den Server kopieren (kein `git pull` dort), auf dem Stand des
+Tags `v2.0.0`.
 
 ## 2. Hooks bereitstellen
 
@@ -32,8 +32,10 @@ Exit 40 ab. Der Pfad darf **keinen Symlink** enthalten: Unter Debian 13 ist z. B
 
 stdout und stderr der Hooks gehen **nur ins Journal** (`journalctl -t deploy-kit-v2`, höchstens 64 KiB je Aufruf, mit
 Präfix `<apply|healthcheck> <tag>:`), nicht an den Aufrufer und damit nicht ins Actions-Log. Scheitert ein Hook, meldet
-deploy-kit nur dessen Exit-Code. Startet ein Hook einen Hintergrundprozess, hält dieser die Sperre der App nicht. Nach einem Fehler ruft deploy-kit `apply` und `healthcheck` für den vorigen Stand erneut auf. Die Hooks
-müssen also auch ein älteres Release anwenden können.
+deploy-kit nur dessen Exit-Code. Startet ein Hook einen Hintergrundprozess, hält dieser die Sperre der App nicht.
+Nach einem Fehler ruft deploy-kit `apply` und `healthcheck` für den vorigen Stand erneut auf (falls vorhanden; scheitert
+der erste Deploy einer App, bleibt kein Stand aktiv und es folgt kein weiterer Hook-Aufruf). Die Hooks müssen also auch
+ein älteres Release anwenden können.
 
 ## 3. install-v2.sh
 
@@ -58,27 +60,40 @@ Angelegt wird:
 | `/etc/deploy-kit/v2/apps/<app>.conf` | root, 0644 | App-Konfiguration (unten) |
 | `/etc/deploy-kit/v2/allowed_signers` | root, 0644 | wird leer angelegt, falls nicht vorhanden |
 | `/etc/sudoers.d/deploy-kit-v2-<app>` | root, 0440 | genau `<deploy-user> ALL=(root) NOPASSWD: /usr/local/sbin/deploy-kit-v2 deploy <app> *`, geprüft mit `visudo -cf` |
-| `/srv/deploy-kit/v2/<app>/releases/` | root, 0755 | Releases, Zeiger `current` und `previous` |
+| `/srv/deploy-kit/v2/<app>/` | root, 0755 | Zeiger `current` und `previous`, Datei `angewendet` (siehe Fehlersuche) |
+| `/srv/deploy-kit/v2/<app>/releases/` | root, 0755 | Releases |
 | `/usr/local/sbin/deploy-kit-v2`, `/usr/local/bin/deploy-kit-ssh-v2`, `/usr/local/lib/deploy-kit-v2/common.sh` | root | Programme |
 
-install-v2.sh fasst nichts von v1 und nichts anderer Apps an. Weicht eine vorhandene Konfiguration oder sudoers-Datei
-ab, bricht es ab (Exit 3) und überschreibt nichts. In diesem Fall von Hand prüfen.
+install-v2.sh fasst nichts von v1 und keine Konfiguration, sudoers-Datei oder Releases anderer Apps an. Die gemeinsamen
+Programme unter `/usr/local/` (letzte Zeile der Tabelle) ersetzt es aber bei jedem Lauf: Ein Lauf für eine App aus einem
+neueren Repo-Stand aktualisiert damit `deploy-kit-v2` und `deploy-kit-ssh-v2` für alle v2-Apps auf dem Ziel. Weicht
+eine vorhandene Konfiguration oder sudoers-Datei ab, bricht es ab (Exit 3) und überschreibt nichts. In diesem Fall von
+Hand prüfen.
 
 ### App-Konfiguration
 
-`/etc/deploy-kit/v2/apps/<app>.conf`, Schlüssel=Wert, wird geparst und nie ausgeführt. Unbekannte oder doppelte
-Schlüssel führen zum Abbruch.
+`/etc/deploy-kit/v2/apps/<app>.conf`, Schlüssel=Wert, wird geparst und nie ausgeführt. Zeilen mit `#` am Anfang sind
+Kommentare. Unbekannte oder doppelte Schlüssel und Werte außerhalb der Bereiche unten führen bei jedem Deploy zum
+Abbruch (Exit 10).
 
 ```
 deploy_user=<deploy-user>
 signer=<signer-id>
 apply_hook=/pfad/zum/apply
 healthcheck_hook=/pfad/zum/healthcheck
+# 1–4096
 max_payload_mb=512
+# 2–100
 keep_releases=5
+# Sekunden, 1–86400
 apply_timeout=600
+# Sekunden, 1–86400
 healthcheck_timeout=120
 ```
+
+Wer die Datei von Hand ändert (z. B. `apply_timeout` erhöht), muss beachten: Ein späterer Lauf von install-v2.sh für
+diese App findet eine abweichende Konfiguration und bricht mit Exit 3 ab, ohne etwas zu ändern. Dann die Datei
+vergleichen und entweder die Handänderung zurücknehmen oder die übrigen Schritte von Hand nachziehen.
 
 ## 4. Signierschlüssel eintragen
 
@@ -115,10 +130,13 @@ Siehe [Signier-Anleitung](v2-signieren.md) für das Erzeugen des Schlüssels.
 2. Im Projekt-Repo ein Environment anlegen, z. B. `production`, mit diesen Secrets (`<APP>` = app in Großbuchstaben,
    `-` → `_`):
    - `<APP>_SSH_PRIVATE_KEY`: privater CI-Schlüssel
-   - `<APP>_SSH_KNOWN_HOSTS`: Host-Schlüssel des Ziels als `[<ZIEL_IP>]:<ZIEL_PORT> ssh-ed25519 …` und von falcon als
-     `[<FALCON_IPV4>]:<FALCON_SSH_PORT> ssh-ed25519 …`. Auf den Servern ablesen
-     (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` zum Vergleichen), **nicht** per ssh-keyscan.
-3. Deploy-Workflow im Projekt (wird nur von `koop-bremen` gestartet; andere Auslöser überspringt der Job). Der Job hat
+   - `<APP>_SSH_KNOWN_HOSTS`: je Server eine Zeile = `[<ZIEL_IP>]:<ZIEL_PORT> ` bzw.
+     `[<FALCON_IPV4>]:<FALCON_SSH_PORT> ` + Inhalt von `/etc/ssh/ssh_host_ed25519_key.pub` des jeweiligen Servers
+     (`ssh-ed25519 AAAA… kommentar`). Bei Port 22 ohne Klammern und Port, also nur `<ZIEL_IP> ssh-ed25519 …`.
+     Die Datei auf dem Server selbst ablesen, **nicht** per ssh-keyscan, und den Fingerabdruck mit
+     `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` gegenprüfen.
+3. Deploy-Workflow im Projekt als `.github/workflows/deploy.yml` im Projekt-Repo (die Signier-Anleitung startet ihn
+   unter diesem Namen; wird nur von `koop-bremen` gestartet, andere Auslöser überspringt der Job). Der Job hat
    `timeout-minutes: 35`, passend zu den Standard-Zeitlimits (schlimmster Fall mit Rückweg ≈ 25 min). Wer
    `apply_timeout`/`healthcheck_timeout` erhöht, passt den Wert in `deploy-v2.yml` an (Formel im Kommentar dort):
    ```yaml
@@ -158,7 +176,7 @@ Siehe [Signier-Anleitung](v2-signieren.md) für das Erzeugen des Schlüssels.
 - `/srv/deploy-kit/v2/<app>/angewendet` (root, 0644): sha256 aller erfolgreich angewendeten Manifeste, eine Zeile je
   Deploy. Nicht von Hand kürzen; ein Manifest aus dieser Liste lehnt das Ziel ab (Exit 24).
 - Exit-Codes von `deploy-kit-v2`: 2 Aufruf, 10 Konfiguration, 11 Aufrufer, 12 stagingdir, 20 Signatur, 21 Manifest,
-  22 abgelaufen, 23 Downgrade, 24 Manifest bereits angewendet (neu signieren), 25 Release ist schon aktiv, aber mit
-  anderem Commit oder anderen Dateien (neuen Tag vergeben), 30 Inhalt, 31 Größe, 32 Prüfsumme/Größe, 40 Hook unsicher
+  22 abgelaufen, 23 Downgrade, 24 Manifest bereits angewendet (neues Manifest erzeugen und signieren), 25 Release ist
+  schon aktiv, aber mit anderem Commit oder anderen Dateien (neuen Tag vergeben), 30 Inhalt, 31 Größe, 32 Prüfsumme/Größe, 40 Hook unsicher
   (auch: Pfad mit Symlink), 41 apply fehlgeschlagen (zurückgesetzt), 42 healthcheck fehlgeschlagen (zurückgesetzt),
   43 Rückweg fehlgeschlagen (**Handarbeit nötig**), 60 anderer Deploy läuft.
