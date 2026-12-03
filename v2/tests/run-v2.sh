@@ -9,7 +9,7 @@
 # damit parallele Worktrees nicht kollidieren. Bei Zeitüberschreitung wird der Container gestoppt.
 set -euo pipefail
 KIT="$(cd "$(dirname "$0")/../.." && pwd)"
-ORDNER="$(basename "$KIT" | tr 'A-Z' 'a-z' | tr -c 'a-z0-9_.\n-' '-')"
+ORDNER="$(basename "$KIT" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9_.\n-' '-')"
 IMAGE="$ORDNER-test:local"
 MIN_MB="${DK_MIN_MB:-1200}"
 TEILE=("$@"); [[ ${#TEILE[@]} -gt 0 ]] || TEILE=(shellcheck 10-ssh 20-root 30-install 40-werkzeuge rot-gruen-1 rot-gruen-2 rot-gruen-3 rot-gruen-4)
