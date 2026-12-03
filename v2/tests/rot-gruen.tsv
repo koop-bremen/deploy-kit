@@ -1,0 +1,48 @@
+# Rot-Grün-Nachweis je Testfall aus Spezifikation Abschnitt 4.
+# Spalten (Tab): Nr  id  bats-Datei  Mutation  Testfall
+# Mutation "entferne": jede Zeile mit "# PRUEFUNG:<id>" unter v2/ wird durch ":" ersetzt (Prüfung fehlt).
+# Mutation "sed:<datei>:<ausdruck>": gezielter Eingriff, wo es keine einzelne Prüfzeile gibt.
+1	gueltig	10-ssh	sed:v2/server/deploy-kit-v2:/^setze_zeiger current "\$TAG"$/d	gültiger Deploy
+2	ssh-kommando	10-ssh	entferne	falsches Kommando / Injection (; $( ) Zeilenumbruch, zweites Argument)
+3	ssh-app-regex	10-ssh	entferne	falsche app (Name aus authorized_keys)
+3	ssh-app-conf	10-ssh	entferne	falsche app (nicht eingerichtet)
+3	root-app-regex	20-root	entferne	falsche app (deploy-kit-v2)
+4	ssh-tag-regex	10-ssh	entferne	Tag-Regex (Forced Command)
+4	staging-pfad	20-root	entferne	Tag-Regex (deploy-kit-v2, Tag aus stagingdir) und stagingdir außerhalb
+5	sig-fehlt	20-root	entferne	Signatur fehlt (deploy-kit-v2)
+5	ssh-fehlt	10-ssh	entferne	Signatur fehlt / fehlende Datei (Forced Command)
+6	sig-verify	20-root	entferne	Signatur falsch / anderer Namespace (andere App) / anderer Signer
+7	not-after	20-root	entferne	abgelaufenes not_after
+8	manifest-app	20-root	entferne	Manifest-app ≠ Aufruf
+9	sha256	20-root	entferne	sha256-Fehler
+9	groesse	20-root	entferne	Größenfehler
+10	ssh-zusatz	10-ssh	entferne	zusätzliche Datei (Forced Command)
+10	root-zusatz	20-root	entferne	zusätzliche Datei (deploy-kit-v2)
+11	root-fehlt	20-root	entferne	fehlende Datei (deploy-kit-v2)
+12	ssh-tar-name	10-ssh	entferne	tar mit ../ und absolutem Pfad
+12	ssh-tar-typ	10-ssh	entferne	tar mit Symlink, Hardlink (und Gerät)
+12	root-symlink	20-root	entferne	Symlink in staging (deploy-kit-v2)
+12	root-hardlink	20-root	entferne	Hardlink in staging (deploy-kit-v2)
+13	ssh-groesse	10-ssh	entferne	Nutzlast zu groß (Forced Command)
+13	root-groesse	20-root	entferne	Nutzlast zu groß (deploy-kit-v2)
+14	staging-realpath	20-root	entferne	stagingdir außerhalb über Symlink
+14	staging-eigentuemer	20-root	entferne	stagingdir fremder Eigentümer
+15	sudo-user	20-root	entferne	SUDO_USER falsch
+16	downgrade	20-root	entferne	Downgrade ohne rollback-Feld
+16	rollback-feld	20-root	entferne	Downgrade mit rollback-Feld
+17	flock	20-root	entferne	gleichzeitiger Deploy (flock)
+18	apply-rueckweg	20-root	entferne	apply schlägt fehl → Rückweg
+18	health-rueckweg	20-root	entferne	healthcheck schlägt fehl → Rückweg
+19	hook-apply	20-root	entferne	Hook für andere schreibbar (apply)
+19	hook-health	20-root	entferne	Hook für andere schreibbar (healthcheck)
+20	conf-unbekannt	20-root	entferne	unbekannter Konfigurationsschlüssel
+21	install-idempotent	30-install	entferne	install-v2.sh zweimal hintereinander (idempotent)
+21	install-visudo	30-install	entferne	visudo-Prüfung
+21	install-v1	30-install	sed:v2/server/install-v2.sh:s#/usr/local/sbin/deploy-kit-v2$#/usr/local/sbin/deploy-kit#	v1-Dateien danach unverändert (Prüfsumme)
++	manifest-release	20-root	entferne	(zusätzlich) Manifest-release ≠ Tag
++	manifest-format	20-root	entferne	(zusätzlich) Manifest-format falsch
++	root-name	20-root	entferne	(zusätzlich) unzulässiger Name in staging
++	conf-rechte	20-root	entferne	(zusätzlich) Konfiguration für andere schreibbar
++	signers-rechte	20-root	entferne	(zusätzlich) allowed_signers für andere schreibbar
++	staging-weg	10-ssh	entferne	(zusätzlich) staging wird immer entfernt
++	install-trocken	30-install	sed:v2/server/install-v2.sh:s/^mach() { schritt "\$\*"; if \[\[ \$AUSFUEHREN -eq 1 \]\]; then "\$@"; fi; }$/mach() { schritt "$*"; "$@"; }/	(zusätzlich) Trockenlauf ändert nichts
