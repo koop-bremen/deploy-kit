@@ -203,3 +203,52 @@ verfügbar ist, ist nicht geprüft). Andernfalls wird `ci/` pro Projekt kopiert.
 tests/run.sh      # erwartet: "gelaufen: 31, fehlgeschlagen: 0"
 tests/package.sh  # erwartet: "gelaufen: 18, fehlgeschlagen: 0"
 ```
+
+## deploy-kit v2 (ab v2.0.0)
+
+v2 liegt unter `v2/`, getrennt von v1. v1 bleibt unverändert und läuft weiter. v2 setzt den Deploy-Standard vom
+23.11.2026 um: **je App ein eigener Deploy-User**, ein signiertes **Manifest** statt `SHA256SUMS`, SSH **nur über den
+Sprungrechner** (ci-jump), Deploy-Job auf `ubuntu-latest`, Secrets nur aus dem GitHub-Environment.
+
+```
+Release-Workflow des Projekts          Laptop t44002                   Deploy-Workflow (workflow_dispatch)          Ziel
+─────────────────────────────          ─────────────                   ──────────────────────────────────           ────
+Artefakte bauen                  ──►   deploy-kit-v2-sign        ──►   gh release download                    ──►   deploy-kit-ssh-v2 <app>   (Forced Command)
+deploy-kit-v2-manifest                 zeigt app/release/commit/       manifest.json, manifest.sig, Artefakte         → sudo deploy-kit-v2 deploy <app> <staging>
+→ manifest.json als Asset              not_after, verlangt „ja“        tar | ssh -o ProxyCommand=… ci-jump -W         prüfen → apply → healthcheck
+                                       → manifest.sig als Asset        "deploy vX.Y.Z"                                 Fehler → automatisch zurück
+```
+
+| Garantie | Umsetzung in v2 |
+|---|---|
+| Nur von Hendrik signierte Releases | `ssh-keygen -Y verify` gegen `/etc/deploy-kit/v2/allowed_signers`, Signer aus der App-Konfiguration |
+| Signatur gilt nur für eine App | Namespace `deploy-kit-v2@<app>`, `app` im Manifest muss zum Aufruf passen |
+| Signatur gilt nur für ein Release und begrenzt lange | `release` im Manifest muss zum Tag passen, `not_after` = Erstellung + 72 h |
+| Inhalt unverändert | sha256 und Größe jeder Datei aus dem Manifest, keine zusätzlichen oder fehlenden Dateien |
+| Kein Rückschritt ohne neue Freigabe | älteres Release nur mit signiertem `"rollback": true` |
+| Ein Schlüssel = eine App = ein Benutzer | `restrict,from=<falcon>,command="/usr/local/bin/deploy-kit-ssh-v2 <app>"`, sudo nur `deploy-kit-v2 deploy <app> *` |
+| Kein Shell-Zugang | Forced Command erlaubt nur `deploy vX.Y.Z` und `status` |
+| Atomar, mit Rückweg | Zeiger `current`/`previous` per `mv -T`, Fehler in apply/healthcheck → voriger Stand, apply + healthcheck erneut |
+| Nie zwei Deploys gleichzeitig | `flock` je App |
+
+```
+v2/bin/deploy-kit-v2-manifest   Manifest erzeugen (Release-Workflow)
+v2/bin/deploy-kit-v2-sign       Manifest signieren (nur Hendriks Laptop)
+v2/server/deploy-kit-ssh-v2     Forced Command des Deploy-Users (/usr/local/bin)
+v2/server/deploy-kit-v2         Prüfen und Anwenden als root (/usr/local/sbin, einziger sudo-Eintrag)
+v2/server/install-v2.sh         Einrichtung je App auf dem Ziel (Trockenlauf ohne --ausfuehren)
+v2/lib/deploy-kit-v2-common.sh  gemeinsame Prüfungen (/usr/local/lib/deploy-kit-v2/common.sh)
+v2/workflow-deploy-v2.patch     wiederverwendbarer Workflow, wird von Hendrik als .github/workflows/deploy-v2.yml angelegt
+v2/tests/                       bats-Tests im debian:13-Container, Rot-Grün-Nachweis per Mutation
+```
+
+Anleitungen:
+- [Installation auf dem Ziel und Anbindung eines Projekts](docs/v2-installation.md)
+- [Release freigeben: Manifest prüfen und signieren, Rollback](docs/v2-signieren.md)
+
+Tests (Docker, kein Netz im Container, Repo nur lesend):
+
+```bash
+v2/tests/run-v2.sh                        # shellcheck, alle bats-Dateien, Rot-Grün in vier Teilen
+v2/tests/run-v2.sh 20-root rot-gruen-2    # einzelne Teile
+```
