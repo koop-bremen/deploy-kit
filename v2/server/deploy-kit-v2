@@ -139,7 +139,7 @@ fi
 ANGEWENDET="$BASE/angewendet"
 M_SHA="$(sha256sum < "$M" | cut -d' ' -f1)"
 if [[ -e "$ANGEWENDET" ]] && ! dk_root_safe "$ANGEWENDET"; then dk_die "$ANGEWENDET muss root gehören und darf nur für root schreibbar sein" 10; fi
-if grep -qxF "$M_SHA" "$ANGEWENDET" 2>/dev/null; then dk_die "Manifest wurde bereits angewendet (sha256 $M_SHA) – für eine erneute Freigabe neu signieren" 24; fi  # PRUEFUNG:replay
+if grep -qxF "$M_SHA" "$ANGEWENDET" 2>/dev/null; then dk_die "Manifest wurde bereits angewendet (sha256 $M_SHA) – für eine erneute Freigabe neues Manifest erzeugen und signieren" 24; fi  # PRUEFUNG:replay
 if [[ -n "$CUR" ]] && aelter "$TAG" "$CUR"; then
   [[ "$ROLLBACK" == true ]] || dk_die "$TAG ist älter als $CUR – nur mit signiertem \"rollback\": true" 23  # PRUEFUNG:downgrade
   dk_log "bewusst signierte Rückkehr von $CUR auf $TAG"

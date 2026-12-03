@@ -358,7 +358,7 @@ H
   run ssh_v2 "deploy v1.0.0" "$W/work/rb.tar"; erwarte 0 "ergebnis=erfolgreich"
   deploy_ok v1.2.0
   run ssh_v2 "deploy v1.0.0" "$W/work/rb.tar"
-  erwarte 24 "Manifest wurde bereits angewendet"
+  erwarte 24 "neues Manifest erzeugen und signieren"
   [ "$(aktuell)" = releases/v1.2.0 ]
 }
 @test "[replay] zurückgenommenes neueres Release erneut eingespielt → abgelehnt" {
