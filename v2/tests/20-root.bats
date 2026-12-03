@@ -416,3 +416,13 @@ H
   grep -q "STDERR-AUS-HOOK" "$W/logger.log"
 }
 
+@test "[hook-symlink] Hook unter einem Symlink-Pfad → abgelehnt, Meldung nennt den Grund" {
+  mkdir -p /opt/dk-echt; cp "$HOOKS/apply" /opt/dk-echt/apply; ln -sfn /opt/dk-echt /opt/dk-link
+  conf_setze apply_hook /opt/dk-link/apply
+  release v1.0.0; S="$(staging v1.0.0 "$W/work/v1.0.0")"
+  run root_v2 "$S"
+  rm -rf /opt/dk-link /opt/dk-echt
+  erwarte 40 "apply_hook /opt/dk-link/apply liegt unter einem Symlink"
+  [ ! -s "$W/log" ]
+}
+

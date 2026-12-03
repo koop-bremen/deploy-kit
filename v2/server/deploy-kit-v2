@@ -37,6 +37,10 @@ TAG="${BASH_REMATCH[1]}"
 
 # ---------------------------------------------------------------- Hooks und Vertrauensanker
 hook_ok() { [[ -f "$1" && -x "$1" ]] && dk_root_safe_pfad "$1"; }
+# Symlinks im Pfad (z. B. /bin → usr/bin) lehnt dk_root_safe_pfad ab; hier nur eine verständliche Meldung dazu.
+hook_ohne_symlink() { [[ ! -e "$1" || "$(realpath -e -- "$1")" == "$1" ]] || dk_die "$2 $1 liegt unter einem Symlink ($(realpath -e -- "$1")) – Hooks müssen unter einem Pfad ohne Symlink liegen, z. B. /usr/local/sbin/" 40; }
+hook_ohne_symlink "$CONF_apply_hook" apply_hook  # PRUEFUNG:hook-symlink
+hook_ohne_symlink "$CONF_healthcheck_hook" healthcheck_hook  # PRUEFUNG:hook-symlink
 hook_ok "$CONF_apply_hook" || dk_die "apply_hook muss eine ausführbare, root-eigene, nur für root schreibbare Datei sein" 40  # PRUEFUNG:hook-apply
 hook_ok "$CONF_healthcheck_hook" || dk_die "healthcheck_hook muss eine ausführbare, root-eigene, nur für root schreibbare Datei sein" 40  # PRUEFUNG:hook-health
 SIGNERS="$DK_ETC/allowed_signers"
