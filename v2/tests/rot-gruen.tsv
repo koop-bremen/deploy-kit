@@ -47,3 +47,4 @@
 +	staging-weg	10-ssh	entferne	(zusätzlich) staging wird immer entfernt
 +	install-trocken	30-install	sed:v2/server/install-v2.sh:s/^mach() { schritt "\$\*"; if \[\[ \$AUSFUEHREN -eq 1 \]\]; then "\$@"; fi; }$/mach() { schritt "$*"; "$@"; }/	(zusätzlich) Trockenlauf ändert nichts
 +	hook-sperre	20-root	sed:v2/server/deploy-kit-v2:s/ 9>&-$//	(Prüfrunde 1, M1) Sperre wird nicht an Hooks vererbt
++	replay	20-root	entferne	(Prüfrunde 1, M2) Manifest wirkt höchstens einmal (kein Wiedereinspielen)

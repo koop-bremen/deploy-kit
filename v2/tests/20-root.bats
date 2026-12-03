@@ -352,3 +352,37 @@ H
   [ "$(aktuell)" = releases/v1.2.0 ]
 }
 
+@test "[replay] gültiges rollback-Manifest nach neuerem Deploy erneut eingespielt → abgelehnt" {
+  deploy_ok v1.0.0; deploy_ok v1.1.0
+  release v1.0.0 --rollback --name rb; nutzlast "$W/work/rb"
+  run ssh_v2 "deploy v1.0.0" "$W/work/rb.tar"; erwarte 0 "ergebnis=erfolgreich"
+  deploy_ok v1.2.0
+  run ssh_v2 "deploy v1.0.0" "$W/work/rb.tar"
+  erwarte 24 "Manifest wurde bereits angewendet"
+  [ "$(aktuell)" = releases/v1.2.0 ]
+}
+@test "[replay] zurückgenommenes neueres Release erneut eingespielt → abgelehnt" {
+  deploy_ok v1.0.0; deploy_ok v1.1.0
+  cp "$W/work/v1.1.0.tar" "$W/v110.tar"
+  release v1.0.0 --rollback --name rb; nutzlast "$W/work/rb"
+  run ssh_v2 "deploy v1.0.0" "$W/work/rb.tar"; erwarte 0 "ergebnis=erfolgreich"
+  run ssh_v2 "deploy v1.1.0" "$W/v110.tar"
+  erwarte 24 "Manifest wurde bereits angewendet"
+  [ "$(aktuell)" = releases/v1.0.0 ]
+}
+@test "[replay] neu signiertes Manifest für dasselbe Release ist erlaubt; fehlgeschlagener Deploy darf wiederholt werden" {
+  deploy_ok v1.0.0; deploy_ok v1.1.0
+  release v1.0.0 --rollback --name rb; nutzlast "$W/work/rb"
+  run ssh_v2 "deploy v1.0.0" "$W/work/rb.tar"; erwarte 0 "ergebnis=erfolgreich"
+  # bewusst neu signiert (anderes not_after) → neues Manifest, wirkt
+  release v1.1.0 --not-after 2099-01-01T00:00:00Z --name neu; nutzlast "$W/work/neu"
+  run ssh_v2 "deploy v1.1.0" "$W/work/neu.tar"; erwarte 0 "ergebnis=erfolgreich"
+  # healthcheck scheitert → Rückweg; dasselbe Manifest danach erneut → erlaubt
+  touch "$W/fail-health-v1.2.0"
+  release v1.2.0; nutzlast "$W/work/v1.2.0"
+  run ssh_v2 "deploy v1.2.0" "$W/work/v1.2.0.tar"; erwarte 42 "healthcheck-fehler"
+  rm -f "$W/fail-health-v1.2.0"
+  run ssh_v2 "deploy v1.2.0" "$W/work/v1.2.0.tar"; erwarte 0 "ergebnis=erfolgreich"
+  [ "$(stat -c '%U %a' /srv/deploy-kit/v2/demo/angewendet)" = "root 644" ]
+}
+

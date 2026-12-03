@@ -8,7 +8,8 @@
 # Vertrauensanker: /etc/deploy-kit/v2/allowed_signers und /etc/deploy-kit/v2/apps/<app>.conf (root, 0644).
 #
 # Exit-Codes: 2 Aufruf, 10 Konfiguration, 11 Aufrufer, 12 stagingdir, 20 Signatur, 21 Manifest,
-#   22 abgelaufen, 23 Downgrade, 30 Inhalt, 31 Größe, 32 Prüfsumme/Größe, 40 Hook unsicher,
+#   22 abgelaufen, 23 Downgrade, 24 Manifest bereits angewendet, 30 Inhalt, 31 Größe, 32 Prüfsumme/Größe,
+#   40 Hook unsicher,
 #   41 apply fehlgeschlagen (zurückgesetzt), 42 healthcheck fehlgeschlagen (zurückgesetzt),
 #   43 Rückweg fehlgeschlagen (Handarbeit nötig), 60 anderer Deploy läuft.
 set -euo pipefail
@@ -127,6 +128,12 @@ if [[ "$CUR" == "$TAG" ]]; then
   dk_log "release=$TAG commit=$M_COMMIT ergebnis=unverändert (bereits aktiv) dauer=$(( $(date +%s) - BEGINN ))s"
   exit 0
 fi
+# Jedes signierte Manifest wirkt höchstens einmal (Schutz gegen Wiedereinspielen innerhalb von not_after).
+# Liste der sha256 erfolgreich angewendeter Manifeste, root-eigen in $BASE (siehe Ende).
+ANGEWENDET="$BASE/angewendet"
+M_SHA="$(sha256sum < "$M" | cut -d' ' -f1)"
+if [[ -e "$ANGEWENDET" ]] && ! dk_root_safe "$ANGEWENDET"; then dk_die "$ANGEWENDET muss root gehören und darf nur für root schreibbar sein" 10; fi
+if grep -qxF "$M_SHA" "$ANGEWENDET" 2>/dev/null; then dk_die "Manifest wurde bereits angewendet (sha256 $M_SHA) – für eine erneute Freigabe neu signieren" 24; fi  # PRUEFUNG:replay
 if [[ -n "$CUR" ]] && aelter "$TAG" "$CUR"; then
   [[ "$ROLLBACK" == true ]] || dk_die "$TAG ist älter als $CUR – nur mit signiertem \"rollback\": true" 23  # PRUEFUNG:downgrade
   dk_log "bewusst signierte Rückkehr von $CUR auf $TAG"
@@ -177,6 +184,7 @@ setze_zeiger previous "$CUR"
 hook apply "$TAG" || rueckweg apply 41  # PRUEFUNG:apply-rueckweg
 hook healthcheck "$TAG" || rueckweg healthcheck 42  # PRUEFUNG:health-rueckweg
 if [[ -n "$ALT" ]]; then rm -rf -- "$ALT"; fi
+printf '%s\n' "$M_SHA" >> "$ANGEWENDET"  # root, 0644 (umask 022)
 
 # ---------------------------------------------------------------- Aufbewahren
 mapfile -t ALLE < <(find "$REL" -mindepth 1 -maxdepth 1 -type d -name 'v*' -printf '%f\n' | grep -E "$DK_TAG_RE" | sort -V)
