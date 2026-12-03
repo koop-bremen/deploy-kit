@@ -39,6 +39,11 @@ emconlog-web.
 Das Manifest gilt 72 Stunden ab Erstellung (`not_after`). Danach lehnt das Ziel es ab (Exit 22). Dann ein neues
 Manifest erzeugen (Release-Workflow erneut ausführen oder `deploy-kit-v2-manifest` lokal) und neu signieren.
 
+**Jede Signatur wirkt höchstens einmal.** Das Ziel merkt sich jedes erfolgreich angewendete Manifest und lehnt dasselbe
+Manifest später ab (Exit 24), außer das Release ist gerade aktiv (dann passiert nichts). Ein fehlgeschlagener Deploy
+(Rückweg) zählt nicht; er darf mit demselben Manifest wiederholt werden. Ein neu signiertes Manifest für ein schon
+aktives Release mit anderem Commit oder anderen Dateien lehnt das Ziel ab (Exit 25): dafür einen neuen Tag vergeben.
+
 ## Rückkehr auf ein älteres Release (Rollback)
 
 Ein älteres Release als das laufende nimmt das Ziel nur mit einer **neuen** Signatur über ein Manifest mit
@@ -51,6 +56,12 @@ deploy-kit-v2-sign manifest.json ~/.config/deploy-kit/signier-schluessel     # z
 gh release upload vA.B.C -R koop-bremen/<projekt> manifest.json manifest.sig --clobber
 gh workflow run deploy.yml -R koop-bremen/<projekt> -f tag=vA.B.C
 ```
+
+Die Rückkehr wieder aufheben (zurück auf das neuere Release) geht nur mit einem **neu erzeugten und neu signierten**
+Manifest für dieses Release: `deploy-kit-v2-manifest <app> vX.Y.Z <commit> <artefakte…> > manifest.json`, signieren,
+`manifest.json` und `manifest.sig` mit `gh release upload … --clobber` hochladen, Deploy starten. Das alte
+Manifest des neueren Releases wurde schon angewendet und wird abgelehnt. So kann niemand eine bewusste Rückkehr durch
+erneutes Senden eines alten Manifests aufheben.
 
 Schlägt `apply` oder `healthcheck` eines neuen Releases fehl, setzt das Ziel ohne Zutun auf den vorigen Stand zurück.
 Dafür ist keine neue Signatur nötig.

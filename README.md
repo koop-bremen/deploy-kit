@@ -226,9 +226,11 @@ deploy-kit-v2-manifest                 zeigt app/release/commit/       manifest.
 | Signatur gilt nur für ein Release und begrenzt lange | `release` im Manifest muss zum Tag passen, `not_after` = Erstellung + 72 h |
 | Inhalt unverändert | sha256 und Größe jeder Datei aus dem Manifest, keine zusätzlichen oder fehlenden Dateien |
 | Kein Rückschritt ohne neue Freigabe | älteres Release nur mit signiertem `"rollback": true` |
+| Jede Freigabe wirkt einmal | sha256 jedes erfolgreich angewendeten Manifests in `/srv/deploy-kit/v2/<app>/angewendet`; dasselbe Manifest erneut → Exit 24 (außer es ist das aktive Release) |
 | Ein Schlüssel = eine App = ein Benutzer | `restrict,from=<falcon>,command="/usr/local/bin/deploy-kit-ssh-v2 <app>"`, sudo nur `deploy-kit-v2 deploy <app> *` |
 | Kein Shell-Zugang | Forced Command erlaubt nur `deploy vX.Y.Z` und `status` |
 | Atomar, mit Rückweg | Zeiger `current`/`previous` per `mv -T`, Fehler in apply/healthcheck → voriger Stand, apply + healthcheck erneut |
+| Keine Hook-Ausgabe im CI-Log | stdout/stderr der Hooks nur ins Journal (`journalctl -t deploy-kit-v2`), der Aufrufer sieht nur das Ergebnis |
 | Nie zwei Deploys gleichzeitig | `flock` je App |
 
 ```
