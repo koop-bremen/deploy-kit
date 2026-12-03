@@ -332,3 +332,23 @@ setup() { standard_setup; }
   [ "$(aktuell)" = releases/v1.3.0 ]
   [ "$(vorher)" = releases/v1.2.0 ]
 }
+
+# ---------------------------------------------------------------- Nachbesserung Prüfrunde 1
+@test "[hook-sperre] Hintergrundprozess eines Hooks hält die Sperre nicht (zweiter Deploy geht durch)" {
+  deploy_ok v1.0.0
+  cat > "$HOOKS/apply" <<H
+#!/bin/sh
+echo "apply \$DEPLOY_KIT_RELEASE \$1" >> $W/log
+if [ "\$DEPLOY_KIT_RELEASE" = v1.1.0 ]; then sleep 30 >/dev/null 2>&1 & fi
+exit 0
+H
+  chmod 0755 "$HOOKS/apply"
+  release v1.1.0; S="$(staging v1.1.0 "$W/work/v1.1.0")"
+  run root_v2 "$S"; erwarte 0 "ergebnis=erfolgreich"
+  release v1.2.0; S2="$(staging v1.2.0 "$W/work/v1.2.0")"
+  run root_v2 "$S2"
+  pkill -x sleep || true
+  erwarte 0 "ergebnis=erfolgreich"
+  [ "$(aktuell)" = releases/v1.2.0 ]
+}
+

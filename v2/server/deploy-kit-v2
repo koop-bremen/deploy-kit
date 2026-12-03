@@ -148,8 +148,9 @@ trap '' EXIT
 hook() { # $1 apply|healthcheck, $2 Tag
   local prog="$CONF_apply_hook" zeit="$CONF_apply_timeout"
   if [[ "$1" == healthcheck ]]; then prog="$CONF_healthcheck_hook"; zeit="$CONF_healthcheck_timeout"; fi
-  env -i PATH="$PATH" LC_ALL=C DEPLOY_KIT_APP="$DK_APP" DEPLOY_KIT_RELEASE="$2" \
-    timeout --kill-after=10 "$zeit" "$prog" "$REL/$2" < /dev/null
+  local umgebung=(PATH="$PATH" LC_ALL=C DEPLOY_KIT_APP="$DK_APP" DEPLOY_KIT_RELEASE="$2")
+  # 9>&-: die Sperre (fd 9) nicht vererben, sonst hält ein Hintergrundprozess des Hooks sie über den Deploy hinaus.
+  env -i "${umgebung[@]}" timeout --kill-after=10 "$zeit" "$prog" "$REL/$2" < /dev/null 9>&-
 }
 
 ende() { # $1 Ergebnis, $2 Exit-Code
