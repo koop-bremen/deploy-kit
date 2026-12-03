@@ -426,3 +426,55 @@ H
   [ ! -s "$W/log" ]
 }
 
+# Signiertes, aber fehlerhaftes Manifest: $1 jq-Ausdruck auf manifest.json; Ergebnis in $W/work/v1.0.0
+manifest_kaputt() {
+  release v1.0.0; local D="$W/work/v1.0.0"
+  jq -c "$1" "$D/manifest.json" > "$D/m"; mv "$D/m" "$D/manifest.json"
+  signiere "$D"; chmod a+r "$D/manifest.json" "$D/manifest.sig"
+}
+@test "[manifest-objekt] Manifest ist kein JSON-Objekt → abgelehnt" {
+  manifest_kaputt '[.]'
+  S="$(staging v1.0.0 "$W/work/v1.0.0")"; run root_v2 "$S"
+  erwarte 21 "Manifest ist kein JSON-Objekt"
+}
+@test "[manifest-felder] unbekanntes Feld im Manifest → abgelehnt" {
+  manifest_kaputt '.extra = 1'
+  S="$(staging v1.0.0 "$W/work/v1.0.0")"; run root_v2 "$S"
+  erwarte 21 "Manifest enthält unbekannte Felder"
+}
+@test "[manifest-commit] Commit nicht 40 Hex-Zeichen → abgelehnt" {
+  manifest_kaputt '.commit = "abc123"'
+  S="$(staging v1.0.0 "$W/work/v1.0.0")"; run root_v2 "$S"
+  erwarte 21 "Manifest-Commit ungültig"
+}
+@test "[manifest-not-after] not_after nicht im Format YYYY-MM-DDTHH:MM:SSZ → abgelehnt" {
+  manifest_kaputt '.not_after = "2099-01-01"'
+  S="$(staging v1.0.0 "$W/work/v1.0.0")"; run root_v2 "$S"
+  erwarte 21 "not_after ungültig"
+}
+@test "[manifest-rollback] rollback nicht true/false → abgelehnt" {
+  manifest_kaputt '.rollback = "ja"'
+  S="$(staging v1.0.0 "$W/work/v1.0.0")"; run root_v2 "$S"
+  erwarte 21 "rollback muss true/false sein"
+}
+@test "[manifest-dateiliste] Dateiliste leer, mit Zusatzfeld oder doppeltem Namen → abgelehnt" {
+  manifest_kaputt '.files = []'
+  S="$(staging v1.0.0 "$W/work/v1.0.0")"; run root_v2 "$S"
+  erwarte 21 "Dateiliste im Manifest ungültig"
+  manifest_kaputt '.files[0].mode = "0755"'
+  S="$(staging v1.0.0 "$W/work/v1.0.0")"; run root_v2 "$S"
+  erwarte 21 "Dateiliste im Manifest ungültig"
+  manifest_kaputt '.files += [.files[0]]'
+  S="$(staging v1.0.0 "$W/work/v1.0.0")"; run root_v2 "$S"
+  erwarte 21 "Dateiliste im Manifest ungültig"
+}
+@test "[manifest-dateiname] unzulässiger Dateiname im Manifest → abgelehnt" {
+  manifest_kaputt '.files[0].name = "../app.tar.gz"'
+  S="$(staging v1.0.0 "$W/work/v1.0.0")"; run root_v2 "$S"
+  erwarte 21 "unzulässiger Dateiname im Manifest"
+}
+@test "[manifest-pruefsumme] Prüfsumme nicht 64 kleine Hex-Zeichen → abgelehnt" {
+  manifest_kaputt '.files[0].sha256 |= ascii_upcase'
+  S="$(staging v1.0.0 "$W/work/v1.0.0")"; run root_v2 "$S"
+  erwarte 21 "Prüfsumme/Größe im Manifest ungültig"
+}

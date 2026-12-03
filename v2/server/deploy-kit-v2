@@ -86,31 +86,31 @@ signatur_ok || dk_die "Signatur ungültig (Schlüssel, Signer oder Namespace dep
 
 # ---------------------------------------------------------------- Manifest
 M="$EINGANG/manifest.json"
-jq -e 'type == "object"' "$M" >/dev/null 2>&1 || dk_die "Manifest ist kein JSON-Objekt" 21
-jq -e '(keys - ["app","commit","created_at","files","format","not_after","release","rollback"]) == []' "$M" >/dev/null \
-  || dk_die "Manifest enthält unbekannte Felder" 21
+FELDER='["app","commit","created_at","files","format","not_after","release","rollback"]'
+DATEILISTE_OK='(.files | type) == "array" and (.files | length) > 0 and all(.files[];
+    type == "object" and (keys == ["name","sha256","size"]) and (.name | type) == "string"
+    and (.sha256 | type) == "string" and (.size | type) == "number" and .size >= 0 and .size == (.size | floor))
+  and ([.files[].name] | length) == ([.files[].name] | unique | length)'
+jq -e 'type == "object"' "$M" >/dev/null 2>&1 || dk_die "Manifest ist kein JSON-Objekt" 21  # PRUEFUNG:manifest-objekt
+jq -e "(keys - $FELDER) == []" "$M" >/dev/null || dk_die "Manifest enthält unbekannte Felder" 21  # PRUEFUNG:manifest-felder
 IFS=$'\t' read -r M_FORMAT M_APP M_RELEASE M_COMMIT M_NOT_AFTER < <(
   jq -r '[.format, .app, .release, .commit, .not_after] | map(if type == "string" then . else "-" end) | @tsv' "$M")
 [[ "$M_FORMAT" == deploy-kit-v2 ]] || dk_die "Manifest-Format ist nicht deploy-kit-v2" 21  # PRUEFUNG:manifest-format
 [[ "$M_APP" == "$DK_APP" ]] || dk_die "Manifest gilt für eine andere App" 21  # PRUEFUNG:manifest-app
 [[ "$M_RELEASE" == "$TAG" ]] || dk_die "Manifest-Release passt nicht zum Tag $TAG" 21  # PRUEFUNG:manifest-release
-[[ "$M_COMMIT" =~ ^[0-9a-f]{40}$ ]] || dk_die "Manifest-Commit ungültig" 21
-[[ "$M_NOT_AFTER" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || dk_die "not_after ungültig" 21
+[[ "$M_COMMIT" =~ ^[0-9a-f]{40}$ ]] || dk_die "Manifest-Commit ungültig" 21  # PRUEFUNG:manifest-commit
+[[ "$M_NOT_AFTER" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || dk_die "not_after ungültig" 21  # PRUEFUNG:manifest-not-after
 NOT_AFTER_S="$(date -u -d "$M_NOT_AFTER" +%s 2>/dev/null)" || dk_die "not_after ungültig" 21
 (( $(date +%s) <= NOT_AFTER_S )) || dk_die "Manifest abgelaufen (not_after $M_NOT_AFTER)" 22  # PRUEFUNG:not-after
 ROLLBACK=false
-jq -e 'if has("rollback") then (.rollback | type) == "boolean" else true end' "$M" >/dev/null || dk_die "rollback muss true/false sein" 21
+jq -e 'if has("rollback") then (.rollback | type) == "boolean" else true end' "$M" >/dev/null || dk_die "rollback muss true/false sein" 21  # PRUEFUNG:manifest-rollback
 ROLLBACK="$(jq -r '.rollback // false' "$M")"  # PRUEFUNG:rollback-feld
-jq -e '(.files | type) == "array" and (.files | length) > 0 and all(.files[];
-        type == "object" and (keys == ["name","sha256","size"]) and (.name | type) == "string"
-        and (.sha256 | type) == "string" and (.size | type) == "number" and .size >= 0 and .size == (.size | floor))
-       and ([.files[].name] | length) == ([.files[].name] | unique | length)' "$M" >/dev/null \
-  || dk_die "Dateiliste im Manifest ungültig" 21
+jq -e "$DATEILISTE_OK" "$M" >/dev/null || dk_die "Dateiliste im Manifest ungültig" 21  # PRUEFUNG:manifest-dateiliste
 mapfile -t DATEIEN < <(jq -r '.files[] | [.name, .sha256, (.size | tostring)] | @tsv' "$M")
 for d in "${DATEIEN[@]}"; do
   IFS=$'\t' read -r n s g <<< "$d"
-  dk_name_ok "$n" || dk_die "unzulässiger Dateiname im Manifest" 21
-  [[ "$s" =~ ^[0-9a-f]{64}$ && "$g" =~ ^[0-9]+$ ]] || dk_die "Prüfsumme/Größe im Manifest ungültig" 21
+  dk_name_ok "$n" || dk_die "unzulässiger Dateiname im Manifest" 21  # PRUEFUNG:manifest-dateiname
+  [[ "$s" =~ ^[0-9a-f]{64}$ && "$g" =~ ^[0-9]+$ ]] || dk_die "Prüfsumme/Größe im Manifest ungültig" 21  # PRUEFUNG:manifest-pruefsumme
 done
 
 VORHANDEN="$(find "$EINGANG" -mindepth 1 -maxdepth 1 -printf '%f\n' | sort)"

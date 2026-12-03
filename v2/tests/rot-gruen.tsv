@@ -51,3 +51,11 @@
 +	gleicher-tag	20-root	entferne	(Prüfrunde 1, N7) gleiches Tag mit anderem Inhalt → Abbruch
 +	hook-ausgabe	20-root	sed:v2/server/deploy-kit-v2:s# > "$aus" 2>\&1 9>\&- # 9>\&- #	(Prüfrunde 1, N4) Hook-Ausgabe nur an logger
 +	hook-symlink	20-root	entferne	(Prüfrunde 1, N8) Meldung bei Hook unter Symlink-Pfad nennt den Grund
++	manifest-objekt	20-root	entferne	(Prüfrunde 1, N3) Manifest-Prüfung objekt
++	manifest-felder	20-root	entferne	(Prüfrunde 1, N3) Manifest-Prüfung felder
++	manifest-commit	20-root	entferne	(Prüfrunde 1, N3) Manifest-Prüfung commit
++	manifest-not-after	20-root	entferne	(Prüfrunde 1, N3) Manifest-Prüfung not-after
++	manifest-rollback	20-root	entferne	(Prüfrunde 1, N3) Manifest-Prüfung rollback
++	manifest-dateiliste	20-root	entferne	(Prüfrunde 1, N3) Manifest-Prüfung dateiliste
++	manifest-dateiname	20-root	entferne	(Prüfrunde 1, N3) Manifest-Prüfung dateiname
++	manifest-pruefsumme	20-root	entferne	(Prüfrunde 1, N3) Manifest-Prüfung pruefsumme
