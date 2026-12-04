@@ -67,8 +67,11 @@ Angelegt wird:
 install-v2.sh fasst nichts von v1 und keine Konfiguration, sudoers-Datei oder Releases anderer Apps an. Die gemeinsamen
 Programme unter `/usr/local/` (letzte Zeile der Tabelle) ersetzt es aber bei jedem Lauf: Ein Lauf für eine App aus einem
 neueren Repo-Stand aktualisiert damit `deploy-kit-v2` und `deploy-kit-ssh-v2` für alle v2-Apps auf dem Ziel. Weicht
-eine vorhandene Konfiguration oder sudoers-Datei ab, bricht es ab (Exit 3) und überschreibt nichts. In diesem Fall von
-Hand prüfen.
+eine vorhandene sudoers-Datei ab, bricht es ab (Exit 3) und überschreibt nichts. In diesem Fall von Hand prüfen. Eine
+vorhandene App-Konfiguration überschreibt es nie, sondern prüft sie nur (siehe unten).
+
+Exit-Codes von install-v2.sh: 0 in Ordnung, 1 nicht root oder Programm fehlt, 2 Aufruf, 3 sudoers-Datei oder Benutzer
+weicht ab, 4 `visudo -cf` lehnt ab, 5 vorhandene App-Konfiguration ungültig.
 
 ### App-Konfiguration
 
@@ -91,9 +94,14 @@ apply_timeout=600
 healthcheck_timeout=120
 ```
 
-Wer die Datei von Hand ändert (z. B. `apply_timeout` erhöht), muss beachten: Ein späterer Lauf von install-v2.sh für
-diese App findet eine abweichende Konfiguration und bricht mit Exit 3 ab, ohne etwas zu ändern. Dann die Datei
-vergleichen und entweder die Handänderung zurücknehmen oder die übrigen Schritte von Hand nachziehen.
+Die Datei darf von Hand geändert werden (z. B. `apply_timeout` erhöht). Ein späterer Lauf von install-v2.sh für diese
+App übernimmt eine vorhandene Konfiguration unverändert und prüft sie nur. Weicht sie vom Vorschlag aus den Optionen ab,
+meldet er `HINWEIS: vorhandene Konfiguration … übernommen, nicht geändert` mit den Namen der abweichenden Schlüssel
+(ohne Werte) und läuft mit Exit 0 weiter; die Hinweise zu Hooks und `allowed_signers` richten sich dann nach der Datei.
+Ungültig ist sie, wenn sie keine Datei ist (z. B. Symlink), nicht root gehört, für Gruppe oder andere schreibbar oder
+für andere nicht lesbar ist (Soll 0644), ein Pflichtschlüssel (`deploy_user`, `signer`, `apply_hook`,
+`healthcheck_hook`) fehlt, ein Wert die Regeln oben verletzt oder `deploy_user` nicht `--deploy-user` entspricht. Dann
+bricht install-v2.sh vor jeder Änderung mit Exit 5 ab; die Datei korrigieren und erneut ausführen.
 
 ## 4. Signierschlüssel eintragen
 
