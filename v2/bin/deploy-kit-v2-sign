@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# deploy-kit v2 – Manifest freigeben (läuft nur auf Hendriks Laptop).
+#
+#   deploy-kit-v2-sign <manifest.json> <schluesseldatei>   → manifest.sig neben manifest.json
+#
+# Namespace deploy-kit-v2@<app> (app aus dem Manifest): eine Signatur für App X gilt nie für App Y.
+# Zeigt vorher app, release, commit, not_after und Dateiliste und verlangt die Eingabe „ja“.
+set -euo pipefail
+export LC_ALL=C
+die() { echo "deploy-kit-v2-sign: $1" >&2; exit 2; }
+
+[[ $# -eq 2 ]] || die "Verwendung: deploy-kit-v2-sign <manifest.json> <schluesseldatei>"
+MANIFEST="$1"; KEY="$2"
+[[ -f "$MANIFEST" ]] || die "$MANIFEST fehlt"
+[[ -f "$KEY" ]] || die "Schlüssel $KEY fehlt"
+command -v jq >/dev/null || die "jq fehlt"
+jq -e 'type == "object"' "$MANIFEST" >/dev/null 2>&1 || die "Manifest ist kein JSON-Objekt"
+[[ "$(jq -S -c . "$MANIFEST")" == "$(cat "$MANIFEST")" ]] || die "Manifest ist nicht in kanonischer Form (jq -S -c)"
+[[ "$(jq -r .format "$MANIFEST")" == deploy-kit-v2 ]] || die "Manifest-Format ist nicht deploy-kit-v2"
+APP="$(jq -r .app "$MANIFEST")"
+[[ "$APP" =~ ^[a-z][a-z0-9-]{1,30}$ ]] || die "App im Manifest ungültig"
+[[ "$(jq -r .release "$MANIFEST")" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "Release im Manifest ungültig"
+[[ "$(jq -r .commit "$MANIFEST")" =~ ^[0-9a-f]{40}$ ]] || die "Commit im Manifest ungültig"
+NA="$(jq -r .not_after "$MANIFEST")"
+NA_S="$(date -u -d "$NA" +%s 2>/dev/null)" || die "not_after ungültig"
+(( $(date +%s) <= NA_S )) || die "Manifest ist abgelaufen (not_after $NA) – neues Manifest erzeugen"
+ZIEL="$(dirname "$MANIFEST")/manifest.sig"
+
+echo "---- Freigabe ----"
+jq -r '"app:       \(.app)", "release:   \(.release)", "commit:    \(.commit)", "not_after: \(.not_after)",
+       (if .rollback == true then "ROLLBACK:  ja (bewusste Rückkehr auf ein älteres Release)" else empty end),
+       "dateien:", (.files[] | "  \(.sha256)  \(.size)  \(.name)")' "$MANIFEST"
+echo "namespace: deploy-kit-v2@$APP"
+read -r -p "Dieses Release signieren? Eingabe ja: " antwort || antwort=""
+[[ "$antwort" == ja ]] || { echo "abgebrochen" >&2; exit 1; }
+
+TMP="$(mktemp "$ZIEL.XXXXXX")"; trap 'rm -f "$TMP"' EXIT
+ssh-keygen -q -Y sign -f "$KEY" -n "deploy-kit-v2@$APP" < "$MANIFEST" > "$TMP"
+mv -f "$TMP" "$ZIEL"
+trap - EXIT
+echo "Signatur geschrieben: $ZIEL"
