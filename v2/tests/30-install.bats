@@ -72,13 +72,116 @@ setup() { schluessel; zuruecksetzen; hooks_anlegen; }
   [ ! -e /etc/sudoers.d/deploy-kit-v2-demo ]
 }
 
-@test "[install-abweichung] vorhandene Konfiguration mit anderem Inhalt wird nicht überschrieben" {
+@test "[install-abweichung] vorhandene sudoers-Datei mit anderem Inhalt wird nicht überschrieben (Exit 3)" {
   INST --ausfuehren >/dev/null
-  echo "# von Hand" >> /etc/deploy-kit/v2/apps/demo.conf
-  vorher="$(sha256sum /etc/deploy-kit/v2/apps/demo.conf)"
+  echo "# von Hand" >> /etc/sudoers.d/deploy-kit-v2-demo
+  vorher="$(sha256sum /etc/sudoers.d/deploy-kit-v2-demo)"
   run INST --ausfuehren
   [ "$status" -eq 3 ]
-  [ "$(sha256sum /etc/deploy-kit/v2/apps/demo.conf)" = "$vorher" ]
+  [[ "$output" == *"deploy-kit-v2-demo existiert mit anderem Inhalt"* ]]
+  [ "$(sha256sum /etc/sudoers.d/deploy-kit-v2-demo)" = "$vorher" ]
+}
+
+CONF=/etc/deploy-kit/v2/apps/demo.conf
+fingerabdruck() { stat -c '%Y.%y %U:%G %a %i' "$CONF"; sha256sum "$CONF"; }
+
+@test "[install-conf] zweiter Lauf mit unveränderter Konfiguration: Exit 0, Datei unberührt (mtime, Prüfsumme)" {
+  INST --ausfuehren >/dev/null
+  vorher="$(fingerabdruck)"
+  sleep 1
+  run INST --ausfuehren
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"= $CONF unverändert"* ]]
+  [ "$(fingerabdruck)" = "$vorher" ]
+}
+
+@test "[install-conf] von Hand gültig angepasste Konfiguration gilt: Exit 0, Hinweis mit Schlüsseln ohne Werte, byte-gleich" {
+  INST --ausfuehren >/dev/null
+  conf_setze apply_timeout 987
+  conf_setze keep_releases 7
+  echo "# von Hand: längeres Zeitlimit" >> "$CONF"
+  vorher="$(fingerabdruck)"
+  sleep 1
+  run INST --ausfuehren
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"HINWEIS: vorhandene Konfiguration $CONF übernommen, nicht geändert; abweichend vom Vorschlag: keep_releases apply_timeout"* ]]
+  [[ "$output" != *987* ]]
+  [ "$(fingerabdruck)" = "$vorher" ]
+  # übrige Schritte laufen weiter
+  [[ "$output" == *"= /etc/sudoers.d/deploy-kit-v2-demo unverändert"* ]]
+  # Trockenlauf genauso
+  run INST
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"übernommen, nicht geändert"* ]]
+  [ "$(fingerabdruck)" = "$vorher" ]
+  # nur Kommentar abweichend → keine Schlüssel
+  sed -i '/^# von Hand/d' "$CONF"; conf_setze apply_timeout 600; conf_setze keep_releases 5; echo "# Kommentar" >> "$CONF"
+  run INST --ausfuehren
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"übernommen, nicht geändert; Werte wie Vorschlag"* ]]
+}
+
+@test "[install-conf] Hinweise zu Hooks und allowed_signers richten sich nach der vorhandenen Konfiguration" {
+  INST --ausfuehren >/dev/null
+  echo "test-signer namespaces=\"deploy-kit-v2@*\" $(cat "$K/signer.pub")" > /etc/deploy-kit/v2/allowed_signers
+  conf_setze signer anderer-signer
+  conf_setze healthcheck_hook /opt/dk-test/fehlt
+  run INST --ausfuehren
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"abweichend vom Vorschlag: signer healthcheck_hook"* ]]
+  [[ "$output" == *"HINWEIS: Hook /opt/dk-test/fehlt fehlt"* ]]
+  [[ "$output" == *"= Hook $HOOKS/apply in Ordnung"* ]]
+  [[ "$output" == *'anderer-signer namespaces="deploy-kit-v2@*" <öffentlicher-signierschlüssel>'* ]]
+}
+
+@test "[install-conf] von Hand vor dem ersten Lauf angelegte gültige Konfiguration gilt" {
+  install -d -m 0755 /etc/deploy-kit /etc/deploy-kit/v2 /etc/deploy-kit/v2/apps
+  printf 'deploy_user=dk-demo\nsigner=test-signer\napply_hook=%s\nhealthcheck_hook=%s\n' "$HOOKS/apply" "$HOOKS/health" > "$CONF"
+  vorher="$(fingerabdruck)"
+  run INST --ausfuehren
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"übernommen, nicht geändert; Werte wie Vorschlag"* ]]
+  [ "$(fingerabdruck)" = "$vorher" ]
+  [ -e /etc/sudoers.d/deploy-kit-v2-demo ]
+  id dk-demo
+}
+
+# $1 Beschreibung, $2 erwarteter Teil der Meldung; vorher wurde $CONF ungültig gemacht.
+pruefe_ungueltig() {
+  vorher="$(fingerabdruck)"; zvorher="$(zustand)"
+  run INST --ausfuehren
+  echo "Fall: $1" >&2
+  [ "$status" -eq 5 ]
+  [[ "$output" == *"vorhandene $CONF ungültig"* ]]
+  [[ "$output" == *"$2"* ]]
+  [ "$(fingerabdruck)" = "$vorher" ]
+  [ "$(zustand)" = "$zvorher" ]
+}
+
+@test "[install-conf] ungültige vorhandene Konfiguration: Exit 5, nichts geändert" {
+  INST --ausfuehren >/dev/null
+  cp -a "$CONF" "$BATS_TEST_TMPDIR/gut"
+  zurueck() { rm -f "$CONF"; cp -a "$BATS_TEST_TMPDIR/gut" "$CONF"; }
+  sed -i '/^signer=/d' "$CONF";                pruefe_ungueltig "Pflichtschlüssel fehlt" "Pflichtschlüssel signer fehlt"; zurueck
+  conf_setze keep_releases 1;                  pruefe_ungueltig "unzulässiger Wert" "keep_releases ungültig"; zurueck
+  conf_setze apply_hook relativ/apply;         pruefe_ungueltig "Hook nicht absolut" "apply_hook ungültig"; zurueck
+  echo "unbekannt=1" >> "$CONF";               pruefe_ungueltig "unbekannter Schlüssel" "unbekannter Schlüssel"; zurueck
+  echo "signer=zweiter" >> "$CONF";            pruefe_ungueltig "doppelter Schlüssel" "doppelt"; zurueck
+  conf_setze deploy_user dk-andere;            pruefe_ungueltig "anderer deploy_user" "deploy_user passt nicht zu --deploy-user"; zurueck
+  chmod 0664 "$CONF";                          pruefe_ungueltig "für die Gruppe schreibbar" "nur für root schreibbar"; zurueck
+  chmod 0600 "$CONF";                          pruefe_ungueltig "für Deploy-User nicht lesbar" "für den Deploy-User lesbar"; zurueck
+  chown dk-demo "$CONF";                       pruefe_ungueltig "fremder Eigentümer" "root gehören"; zurueck
+  mv "$CONF" "$BATS_TEST_TMPDIR/ziel"; ln -s "$BATS_TEST_TMPDIR/ziel" "$CONF"
+                                               pruefe_ungueltig "Symlink" "muss eine Datei sein"; zurueck
+}
+
+@test "[install-conf] ungültige Konfiguration vor dem ersten Lauf: Exit 5, nichts angelegt" {
+  install -d -m 0755 /etc/deploy-kit /etc/deploy-kit/v2 /etc/deploy-kit/v2/apps
+  printf 'deploy_user=dk-demo\napply_hook=%s\nhealthcheck_hook=%s\n' "$HOOKS/apply" "$HOOKS/health" > "$CONF"
+  pruefe_ungueltig "Pflichtschlüssel fehlt vor dem ersten Lauf" "Pflichtschlüssel signer fehlt"
+  ! id dk-demo
+  [ ! -e /usr/local/sbin/deploy-kit-v2 ]
+  [ ! -e /etc/sudoers.d/deploy-kit-v2-demo ]
 }
 
 @test "[install-v1] v1-Installation bleibt unverändert (Prüfsummen), andere v2-App auch" {
