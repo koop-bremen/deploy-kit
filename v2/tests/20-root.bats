@@ -478,3 +478,103 @@ manifest_kaputt() {
   S="$(staging v1.0.0 "$W/work/v1.0.0")"; run root_v2 "$S"
   erwarte 21 "Prüfsumme/Größe im Manifest ungültig"
 }
+
+# ---------------------------------------------------------------- Abbruch der Verbindung (Issue #9)
+# apply für v1.1.0 schreibt die PID von deploy-kit-v2 nach $W/pid und wartet auf $W/weiter (höchstens 10 s).
+# Elternprozess des Hooks ist timeout, dessen Elternprozess deploy-kit-v2.
+wartender_apply() {
+  cat > "$HOOKS/apply" <<H
+#!/bin/sh
+echo "apply \$DEPLOY_KIT_RELEASE \$1" >> $W/log
+if [ "\$DEPLOY_KIT_RELEASE" = v1.1.0 ]; then
+  ps -o ppid= -p \$PPID | tr -d ' ' > $W/pid.neu && mv $W/pid.neu $W/pid
+  i=0; while [ ! -e $W/weiter ] && [ \$i -lt 100 ]; do sleep 0.1; i=\$((i + 1)); done
+fi
+exit 0
+H
+  chmod 0755 "$HOOKS/apply"
+}
+# Startet den Deploy von v1.1.0 im Hintergrund (Ausgabe $W/out), wartet auf den apply-Hook, schickt Signal $1.
+deploy_mit_signal() {
+  wartender_apply
+  release v1.1.0; S="$(staging v1.1.0 "$W/work/v1.1.0")"
+  root_v2 "$S" > "$W/out" 2>&1 &
+  local pid=$!
+  for _ in $(seq 100); do [ -s "$W/pid" ] && break; sleep 0.1; done
+  [ -s "$W/pid" ]
+  kill "-$1" "$(cat "$W/pid")"
+  touch "$W/weiter"
+  rc=0; wait "$pid" || rc=$?
+  cat "$W/out"
+}
+
+@test "[signal-ignorieren] Leser schließt die Ausgabe, apply scheitert → Rückweg läuft trotzdem (Exit 41)" {
+  deploy_ok v1.0.0
+  : > "$W/log"; touch "$W/fail-apply-v1.1.0"
+  release v1.1.0; S="$(staging v1.1.0 "$W/work/v1.1.0")"
+  mkfifo "$W/fifo"
+  root_v2 "$S" > "$W/fifo" 2>&1 &
+  pid=$!
+  # Leser öffnet und schließt sofort: jede spätere Ausgabe von deploy-kit-v2 trifft eine geschlossene Gegenseite.
+  exec 3< "$W/fifo"; exec 3<&-
+  rc=0; wait "$pid" || rc=$?
+  R=/srv/deploy-kit/v2/demo/releases
+  echo "rc=$rc current=$(aktuell)"; cat "$W/log"
+  [ "$(aktuell)" = releases/v1.0.0 ]
+  [ ! -e "$R/v1.1.0" ]
+  [ "$(cat "$W/log")" = "$(printf 'apply v1.1.0 %s/v1.1.0\napply v1.0.0 %s/v1.0.0\nhealth v1.0.0 %s/v1.0.0' "$R" "$R" "$R")" ]
+  [ "$rc" -eq 41 ]
+}
+@test "[signal-ignorieren] HUP während des Deploys wird ignoriert → Deploy läuft zu Ende" {
+  deploy_ok v1.0.0
+  deploy_mit_signal HUP
+  echo "rc=$rc"
+  [ "$rc" -eq 0 ]
+  grep -q "ergebnis=erfolgreich" "$W/out"
+  [ "$(aktuell)" = releases/v1.1.0 ]
+  [ "$(wc -l < /srv/deploy-kit/v2/demo/angewendet)" -eq 2 ]
+}
+@test "[signal-rueckweg] TERM während des Deploys → Rückweg auf den vorigen Stand (Exit 44), Sperre frei, Manifest nicht verbraucht" {
+  deploy_ok v1.0.0
+  : > "$W/log"
+  deploy_mit_signal TERM
+  R=/srv/deploy-kit/v2/demo/releases
+  echo "rc=$rc"; cat "$W/log"
+  [ "$(aktuell)" = releases/v1.0.0 ]
+  [ -z "$(vorher)" ]
+  [ ! -e "$R/v1.1.0" ]
+  [ "$(cat "$W/log")" = "$(printf 'apply v1.1.0 %s/v1.1.0\napply v1.0.0 %s/v1.0.0\nhealth v1.0.0 %s/v1.0.0' "$R" "$R" "$R")" ]
+  [ "$rc" -eq 44 ]
+  grep -q "ergebnis=abgebrochen, zurück auf v1.0.0" "$W/out"
+  [ "$(wc -l < /srv/deploy-kit/v2/demo/angewendet)" -eq 1 ]
+  # Sperre frei und Manifest nicht als angewendet vermerkt: derselbe Deploy gelingt danach.
+  S="$(staging v1.1.0 "$W/work/v1.1.0")"
+  run root_v2 "$S"
+  erwarte 0 "ergebnis=erfolgreich"
+  [ "$(aktuell)" = releases/v1.1.0 ]
+}
+
+# ---------------------------------------------------------------- Sperrverzeichnis (Issue #11)
+@test "[sperre-ort] fremder Benutzer legt die Sperrdatei am alten Ort /run/lock an → Deploy läuft trotzdem" {
+  install -d -m 1777 /run/lock
+  runuser -u nobody -- sh -c ': > /run/lock/deploy-kit-v2-demo.lock'
+  # Das Sperrverzeichnis selbst kann ein fremder Benutzer nicht anlegen (/run gehört root, 0755).
+  run runuser -u nobody -- mkdir /run/deploy-kit-v2
+  [ "$status" -ne 0 ]
+  release v1.0.0; S="$(staging v1.0.0 "$W/work/v1.0.0")"
+  run root_v2 "$S"
+  erwarte 0 "ergebnis=erfolgreich"
+  [ "$(aktuell)" = releases/v1.0.0 ]
+}
+@test "[sperre-verzeichnis] Sperrverzeichnis fremder Eigentümer, für andere schreibbar oder Symlink → Abbruch mit Grund" {
+  release v1.0.0; S="$(staging v1.0.0 "$W/work/v1.0.0")"
+  install -d -o nobody -m 0755 /run/deploy-kit-v2
+  run root_v2 "$S"; erwarte 10 "/run/deploy-kit-v2 muss root gehören"
+  chown root /run/deploy-kit-v2; chmod 0777 /run/deploy-kit-v2
+  run root_v2 "$S"; erwarte 10 "/run/deploy-kit-v2 muss root gehören"
+  rmdir /run/deploy-kit-v2; install -d -m 0755 "$W/anderswo"; ln -s "$W/anderswo" /run/deploy-kit-v2
+  run root_v2 "$S"; erwarte 10 "/run/deploy-kit-v2 muss root gehören"
+  rm /run/deploy-kit-v2
+  [ -z "$(aktuell)" ]
+  [ ! -s "$W/log" ]
+}
