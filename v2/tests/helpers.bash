@@ -22,6 +22,7 @@ schluessel() { # einmal je Datei: Signierschlüssel (test-signer) und fremder Sc
 
 zuruecksetzen() {
   rm -rf /srv/deploy-kit/v2 /etc/deploy-kit/v2 /var/lib/deploy-kit/v2 /usr/local/lib/deploy-kit-v2 "$W" "$HOOKS"
+  rm -rf /run/deploy-kit-v2
   rm -f /etc/sudoers.d/deploy-kit-v2-* /run/lock/deploy-kit-v2-* /usr/local/sbin/deploy-kit-v2 /usr/local/bin/deploy-kit-ssh-v2
   local u; for u in dk-demo dk-andere; do if id "$u" >/dev/null 2>&1; then userdel "$u"; fi; done
 }

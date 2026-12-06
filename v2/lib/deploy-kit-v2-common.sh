@@ -10,7 +10,7 @@
 DK_ETC=/etc/deploy-kit/v2
 DK_VAR=/var/lib/deploy-kit/v2
 DK_SRV=/srv/deploy-kit/v2
-DK_LOCKDIR=/run/lock
+DK_LOCKDIR=/run/deploy-kit-v2   # Sperren je App; root, 0755 (legt deploy-kit-v2 an, nicht das weltbeschreibbare /run/lock)
 DK_LIBEXEC=/usr/local/sbin/deploy-kit-v2
 
 DK_APP_RE='^[a-z][a-z0-9-]{1,30}$'
@@ -29,7 +29,8 @@ DK_APP=""
 
 dk_log() {
   local zeile="${DK_APP:-?} $*"
-  printf '%s: %s\n' "$DK_PROG" "$zeile" >&2
+  # Ausgabe an den Aufrufer ist nie tödlich (geschlossene Gegenseite nach Verbindungsabbruch, Issue #9).
+  printf '%s: %s\n' "$DK_PROG" "$zeile" >&2 || true
   logger -t deploy-kit-v2 -- "$DK_PROG $zeile" 2>/dev/null || true
 }
 dk_die() { dk_log "FEHLER: $1"; exit "${2:-1}"; }

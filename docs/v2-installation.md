@@ -183,8 +183,21 @@ Siehe [Signier-Anleitung](v2-signieren.md) für das Erzeugen des Schlüssels.
   Dauer. Dort steht auch die Ausgabe der Hooks.
 - `/srv/deploy-kit/v2/<app>/angewendet` (root, 0644): sha256 aller erfolgreich angewendeten Manifeste, eine Zeile je
   Deploy. Nicht von Hand kürzen; ein Manifest aus dieser Liste lehnt das Ziel ab (Exit 24).
-- Exit-Codes von `deploy-kit-v2`: 2 Aufruf, 10 Konfiguration, 11 Aufrufer, 12 stagingdir, 20 Signatur, 21 Manifest,
-  22 abgelaufen, 23 Downgrade, 24 Manifest bereits angewendet (neues Manifest erzeugen und signieren), 25 Release ist
+- Exit-Codes von `deploy-kit-v2`: 2 Aufruf, 10 Konfiguration (auch: Sperrverzeichnis `/run/deploy-kit-v2` kein
+  Verzeichnis, nicht root-eigen, für Gruppe/andere schreibbar oder Symlink), 11 Aufrufer, 12 stagingdir, 20 Signatur,
+  21 Manifest, 22 abgelaufen, 23 Downgrade, 24 Manifest bereits angewendet (neues Manifest erzeugen und signieren), 25 Release ist
   schon aktiv, aber mit anderem Commit oder anderen Dateien (neuen Tag vergeben), 30 Inhalt, 31 Größe, 32 Prüfsumme/Größe, 40 Hook unsicher
   (auch: Pfad mit Symlink), 41 apply fehlgeschlagen (zurückgesetzt), 42 healthcheck fehlgeschlagen (zurückgesetzt),
-  43 Rückweg fehlgeschlagen (**Handarbeit nötig**), 60 anderer Deploy läuft.
+  43 Rückweg fehlgeschlagen (**Handarbeit nötig**), 44 durch Signal TERM/INT abgebrochen (zurückgesetzt),
+  60 anderer Deploy läuft.
+- Bricht die SSH-Verbindung während eines Deploys ab (Workflow abgebrochen, Netzfehler), läuft `deploy-kit-v2` auf dem
+  Ziel zu Ende: Ausgaben an die geschlossene Verbindung beenden es nicht, ein Rückweg nach gescheitertem Hook findet
+  statt. Das Ergebnis steht dann nur im Journal. Erhält `deploy-kit-v2` nach dem Umschalten TERM oder INT, führt es nach
+  dem laufenden Hook den Rückweg aus (apply und healthcheck des vorigen Stands) und endet mit Exit 44. Exit 44 gilt
+  nur, wenn der laufende Hook das Signal überlebt. Beendet das Signal auch den Hook (z. B. Stopp der ganzen Sitzung
+  beim Herunterfahren, `kill` auf mehrere Prozesse), gilt der Hook als gescheitert: Der Deploy wird ebenso
+  zurückgesetzt und endet mit Exit 41 (apply) bzw. 42 (healthcheck).
+- Sperre je App: `/run/deploy-kit-v2/<app>.lock`. Das Verzeichnis legt `deploy-kit-v2` selbst an (root, 0755; nach
+  einem Neustart neu). Ist es kein Verzeichnis, gehört es nicht root, ist es für Gruppe oder andere schreibbar oder ein
+  Symlink, bricht jeder Deploy mit Exit 10 ab (Meldung nennt das Verzeichnis); dann von Hand prüfen. Exit 60 heißt: ein
+  anderer Deploy derselben App läuft gerade.
