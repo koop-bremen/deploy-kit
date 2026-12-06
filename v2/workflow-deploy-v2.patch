@@ -3,7 +3,7 @@ new file mode 100644
 index 0000000..6a5e021
 --- /dev/null
 +++ b/.github/workflows/deploy-v2.yml
-@@ -0,0 +1,119 @@
+@@ -0,0 +1,122 @@
 +# deploy-kit v2 – wiederverwendbarer Deploy-Workflow (Spezifikation 3.7).
 +# Transportiert ein von Hendrik signiertes Release (manifest.json, manifest.sig, Artefakte) per SSH über den
 +# Sprungrechner (Konto ci-jump) an den Forced Command deploy-kit-ssh-v2 des Ziels. Die Freigabe prüft der Server
@@ -115,9 +115,12 @@ index 0000000..6a5e021
 +          printf '%s\n' "$SSH_KEY" > "$KEY"
 +          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$KNOWN"
 +          OPTS=(-o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes
-+                -o UserKnownHostsFile="$KNOWN" -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=20)
++                -o UserKnownHostsFile="$KNOWN" -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=20
++                -o ServerAliveInterval=15 -o ServerAliveCountMax=4)
++          # ServerAlive: tote Verbindung nach ~60 s erkennen statt bis zum Job-Timeout zu hängen. Bricht sie ab,
++          # führt deploy-kit-v2 auf dem Ziel den Deploy bzw. Rückweg trotzdem zu Ende (Issue #9); Ergebnis im Journal.
 +          ssh -i "$KEY" -p "$TARGET_PORT" "${OPTS[@]}" \
-+            -o ProxyCommand="ssh -i $KEY -p $JUMP_PORT -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$KNOWN -o GlobalKnownHostsFile=/dev/null -W %h:%p ci-jump@$JUMP_HOST" \
++            -o ProxyCommand="ssh -i $KEY -p $JUMP_PORT -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$KNOWN -o GlobalKnownHostsFile=/dev/null -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -W %h:%p ci-jump@$JUMP_HOST" \
 +            "$DEPLOY_USER@$TARGET_IP" "deploy $TAG" < "$RUNNER_TEMP/nutzlast.tar"
 +
 +      - name: Schlüssel und Nutzlast entfernen
