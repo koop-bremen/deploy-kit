@@ -516,7 +516,7 @@ deploy_mit_signal() {
   root_v2 "$S" > "$W/fifo" 2>&1 &
   pid=$!
   # Leser öffnet und schließt sofort: jede spätere Ausgabe von deploy-kit-v2 trifft eine geschlossene Gegenseite.
-  exec 3< "$W/fifo"; exec 3<&-
+  exec {leser}< "$W/fifo"; exec {leser}<&-  # nicht fd 3 (TAP-Ausgabe von bats)
   rc=0; wait "$pid" || rc=$?
   R=/srv/deploy-kit/v2/demo/releases
   echo "rc=$rc current=$(aktuell)"; cat "$W/log"
