@@ -6,6 +6,7 @@
 # Ohne --ausfuehren: Trockenlauf, zeigt nur die Schritte. Idempotent: ein zweiter Lauf ändert nichts.
 # Setzt keinen Schlüssel; gibt die authorized_keys-Zeile als Vorlage aus. Fasst nichts von v1
 # (/usr/local/sbin/deploy-kit, /etc/deploy-kit/<app>/, /etc/sudoers.d/deploy-kit) und nichts anderer Apps an.
+# Exit: 0 ok, 1 nicht root/Programm fehlt, 2 Aufruf, 3 Datei/Benutzer weicht ab, 4 visudo, 5 vorhandene App-Konfiguration ungültig.
 set -euo pipefail
 export LC_ALL=C
 HIER="$(cd "$(dirname "$0")" && pwd)"
@@ -19,7 +20,7 @@ FALCON_FROM="144.76.96.70,2a01:4f8:192:3145::5"
 SSH_FROM="${DEPLOY_KIT_V2_SSH_FROM:-$FALCON_FROM}"
 
 fehler() { echo "install-v2.sh: $1" >&2; exit "${2:-2}"; }
-[[ $# -ge 1 ]] || { sed -n '2,8p' "$0" >&2; exit 2; }
+[[ $# -ge 1 ]] || { sed -n '2,9p' "$0" >&2; exit 2; }
 APP="$1"; shift
 DEPLOY_USER=""; SIGNER=""; APPLY=""; HEALTH=""; AUSFUEHREN=0
 while [[ $# -gt 0 ]]; do
@@ -70,6 +71,25 @@ datei() { # $1 Ziel, $2 Modus, $3 Inhalt, $4 "pruefe-sudoers" optional
 
 HOME_DIR="$DK_VAR/$APP"
 
+# Vorhandene App-Konfiguration gilt: wird nie überschrieben, nur geprüft – vor jeder Änderung.
+# Ungültig (Rechte, Pflichtschlüssel, Werte, anderer deploy_user) → Exit 5, nichts geändert.
+CONF="$DK_ETC/apps/$APP.conf"
+declare -A VORSCHLAG=([deploy_user]="$DEPLOY_USER" [signer]="$SIGNER" [apply_hook]="$APPLY" [healthcheck_hook]="$HEALTH"
+  [max_payload_mb]=512 [keep_releases]=5 [apply_timeout]=600 [healthcheck_timeout]=120)
+CONF_INHALT=""
+for k in $DK_CONF_SCHLUESSEL; do CONF_INHALT+="$k=${VORSCHLAG[$k]}"$'\n'; done
+CONF_INHALT="${CONF_INHALT%$'\n'}"
+CONF_VORHANDEN=0
+ungueltig() { fehler "vorhandene $CONF ungültig: $1 – nichts geändert" 5; }
+if [[ -e "$CONF" || -L "$CONF" ]]; then
+  CONF_VORHANDEN=1
+  { [[ -f "$CONF" ]] && dk_root_safe "$CONF" && (( (8#$(stat -c %a "$CONF") & 8#004) != 0 )); } || ungueltig "muss eine Datei sein, root gehören, nur für root schreibbar und für den Deploy-User lesbar (0644)"  # PRUEFUNG:install-conf
+  for k in deploy_user signer apply_hook healthcheck_hook; do grep -q "^$k=" "$CONF" || ungueltig "Pflichtschlüssel $k fehlt"; done  # PRUEFUNG:install-conf
+  ( dk_load_conf "$APP" ) || ungueltig "siehe Meldung davor"  # PRUEFUNG:install-conf
+  dk_load_conf "$APP"
+  [[ "$CONF_deploy_user" == "$DEPLOY_USER" ]] || ungueltig "deploy_user passt nicht zu --deploy-user (Benutzer, sudoers und staging gelten für --deploy-user)"  # PRUEFUNG:install-conf
+fi
+
 # 1. Programme (gleicher Inhalt → install ist idempotent)
 mach install -d -o root -g root -m 0755 /usr/local/lib/deploy-kit-v2
 mach install -o root -g root -m 0644 "$HIER/../lib/deploy-kit-v2-common.sh" /usr/local/lib/deploy-kit-v2/common.sh
@@ -98,14 +118,17 @@ else mach install -o root -g root -m 0644 /dev/null "$HOME_DIR/.ssh/authorized_k
 mach install -d -o "$DEPLOY_USER" -g "$DEPLOY_USER" -m 0700 "$HOME_DIR/staging"
 
 # 4. Konfiguration, allowed_signers, sudoers
-datei "$DK_ETC/apps/$APP.conf" 0644 "deploy_user=$DEPLOY_USER
-signer=$SIGNER
-apply_hook=$APPLY
-healthcheck_hook=$HEALTH
-max_payload_mb=512
-keep_releases=5
-apply_timeout=600
-healthcheck_timeout=120"
+if [[ $CONF_VORHANDEN -eq 0 ]]; then datei "$CONF" 0644 "$CONF_INHALT"
+elif [[ "$(cat "$CONF")" == "$CONF_INHALT" ]]; then echo "= $CONF unverändert"
+else
+  # Nur Schlüsselnamen ausgeben, keine Werte.
+  abweichend=""
+  for k in $DK_CONF_SCHLUESSEL; do v="CONF_$k"; [[ "${!v}" == "${VORSCHLAG[$k]}" ]] || abweichend+=" $k"; done
+  if [[ -n "$abweichend" ]]; then abweichend="abweichend vom Vorschlag:$abweichend"; else abweichend="Werte wie Vorschlag"; fi
+  echo "HINWEIS: vorhandene Konfiguration $CONF übernommen, nicht geändert; $abweichend"
+fi
+# Ab hier gelten die Werte der vorhandenen Konfiguration (Hinweise zu Hooks und allowed_signers).
+if [[ $CONF_VORHANDEN -eq 1 ]]; then SIGNER="$CONF_signer"; APPLY="$CONF_apply_hook"; HEALTH="$CONF_healthcheck_hook"; fi
 if [[ -e "$DK_ETC/allowed_signers" ]]; then echo "= $DK_ETC/allowed_signers vorhanden – unverändert"; mach chmod 0644 "$DK_ETC/allowed_signers"
 else mach install -o root -g root -m 0644 /dev/null "$DK_ETC/allowed_signers"; fi
 datei "/etc/sudoers.d/deploy-kit-v2-$APP" 0440 \

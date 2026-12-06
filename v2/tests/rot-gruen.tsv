@@ -60,3 +60,4 @@
 +	manifest-dateiname	20-root	entferne	(Prüfrunde 1, N3) Manifest-Prüfung dateiname
 +	manifest-pruefsumme	20-root	entferne	(Prüfrunde 1, N3) Manifest-Prüfung pruefsumme
 +	install-signers	30-install	sed:v2/server/install-v2.sh:s/^if ! signer_zeile_da 2>\/dev\/null; then  # PRUEFUNG:install-signers$/if ! grep -q "^$SIGNER " "$DK_ETC\/allowed_signers" 2>\/dev\/null; then/	(Prüfrunde 1, N2) Hinweis zu allowed_signers je App
++	install-conf	30-install	entferne	(Folge-PR) vorhandene App-Konfiguration wird geprüft, ungültig → Exit 5
