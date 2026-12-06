@@ -11,10 +11,15 @@
 #   22 abgelaufen, 23 Downgrade, 24 Manifest bereits angewendet, 25 gleiches Release mit anderem Inhalt,
 #   30 Inhalt, 31 Größe, 32 Prüfsumme/Größe, 40 Hook unsicher,
 #   41 apply fehlgeschlagen (zurückgesetzt), 42 healthcheck fehlgeschlagen (zurückgesetzt),
-#   43 Rückweg fehlgeschlagen (Handarbeit nötig), 60 anderer Deploy läuft.
+#   43 Rückweg fehlgeschlagen (Handarbeit nötig), 44 durch Signal (TERM/INT) abgebrochen (zurückgesetzt),
+#   60 anderer Deploy läuft.
+#
+# Signale: HUP und PIPE werden ignoriert (Verbindungsabbruch zum Forced Command darf den Ablauf nicht beenden),
+# Ausgaben an den Aufrufer sind nie tödlich. TERM/INT nach dem Umschalten führen zum Rückweg (Exit 44).
 set -euo pipefail
 umask 022
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+trap '' HUP PIPE  # PRUEFUNG:signal-ignorieren
 DK_PROG=deploy-kit-v2
 # shellcheck source=../lib/deploy-kit-v2-common.sh
 . /usr/local/lib/deploy-kit-v2/common.sh
@@ -47,7 +52,12 @@ SIGNERS="$DK_ETC/allowed_signers"
 dk_root_safe "$SIGNERS" || dk_die "$SIGNERS muss root gehören und darf nur für root schreibbar sein" 10  # PRUEFUNG:signers-rechte
 
 # ---------------------------------------------------------------- Sperre je App
-LOCK="$DK_LOCKDIR/deploy-kit-v2-$DK_APP.lock"
+# Eigenes Verzeichnis unter /run statt des weltbeschreibbaren /run/lock: dort könnte jeder lokale Benutzer die
+# Sperrdatei vorab anlegen und jeden Deploy blockieren (Issue #11). /run gehört root (0755), anlegen kann es nur root;
+# als tmpfs ist es nach einem Neustart leer, deploy-kit-v2 legt das Verzeichnis dann beim ersten Deploy neu an.
+if [[ ! -e "$DK_LOCKDIR" && ! -L "$DK_LOCKDIR" ]]; then mkdir -m 0755 -- "$DK_LOCKDIR" 2>/dev/null || [[ -d "$DK_LOCKDIR" ]] || dk_die "$DK_LOCKDIR lässt sich nicht anlegen" 10; fi
+dk_root_safe_pfad "$DK_LOCKDIR" || dk_die "$DK_LOCKDIR muss root gehören und darf nur für root schreibbar sein (kein Symlink) – Sperre nicht benutzt, nichts geändert" 10  # PRUEFUNG:sperre-verzeichnis
+LOCK="$DK_LOCKDIR/$DK_APP.lock"
 [[ ! -L "$LOCK" ]] || dk_die "$LOCK ist ein Symlink" 60
 exec 9>>"$LOCK"
 [[ "$(stat -c %u "$LOCK")" == 0 ]] || dk_die "$LOCK gehört nicht root" 60
@@ -57,7 +67,7 @@ BASE="$DK_SRV/$DK_APP"
 REL="$BASE/releases"
 if ! { [[ -d "$REL" ]] && dk_root_safe "$BASE" && dk_root_safe "$REL"; }; then dk_die "$REL fehlt oder ist nicht root-eigen" 10; fi
 EINGANG="$(mktemp -d "$REL/.eingang.XXXXXXXX")"
-ALT=""
+ALT=""; SIGNAL=""
 trap 'rm -rf -- "$EINGANG"' EXIT
 
 # ---------------------------------------------------------------- Inhalt von staging (Wiederholung 3.3)
@@ -154,6 +164,9 @@ setze_zeiger() { # $1 Name (current|previous), $2 Tag oder leer
 chown -R root:root "$EINGANG"
 chmod 0644 "$EINGANG"/*
 chmod 0755 "$EINGANG"
+# Ab dem Umschalten beendet TERM/INT den Ablauf nicht mehr sofort: das Signal wird vermerkt und nach dem Umschalten
+# bzw. nach jedem Hook ausgewertet (abgebrochen), damit Releases, Zeiger und Sperre konsistent bleiben.
+trap 'SIGNAL=TERM' TERM; trap 'SIGNAL=INT' INT  # PRUEFUNG:signal-rueckweg
 if [[ -e "$REL/$TAG" ]]; then ALT="$REL/.alt.$TAG.$$"; mv -T "$REL/$TAG" "$ALT"; fi
 mv -T "$EINGANG" "$REL/$TAG"
 trap '' EXIT
@@ -164,8 +177,9 @@ hook() { # $1 apply|healthcheck, $2 Tag
   local umgebung=(PATH="$PATH" LC_ALL=C DEPLOY_KIT_APP="$DK_APP" DEPLOY_KIT_RELEASE="$2")
   # Ausgabe des Hooks nur ins Journal (logger), nie an den Aufrufer (CI-Log): sie kann Geheimnisse enthalten.
   # 9>&-: die Sperre (fd 9) nicht vererben, sonst hält ein Hintergrundprozess des Hooks sie über den Deploy hinaus.
+  # --default-signal: Hooks laufen mit Standard-Signalbehandlung (nicht mit den hier ignorierten HUP/PIPE).
   aus="$(mktemp)"
-  env -i "${umgebung[@]}" timeout --kill-after=10 "$zeit" "$prog" "$REL/$2" < /dev/null > "$aus" 2>&1 9>&- || rc=$?
+  env -i --default-signal "${umgebung[@]}" timeout --kill-after=10 "$zeit" "$prog" "$REL/$2" < /dev/null > "$aus" 2>&1 9>&- || rc=$?
   head -c 65536 "$aus" | sed "s/^/$1 $2: /" | logger -t deploy-kit-v2 2>/dev/null || true
   rm -f -- "$aus"
   (( rc == 0 )) || dk_log "$1-Hook für $2 endete mit Exit $rc (Ausgabe im Journal)"
@@ -174,27 +188,35 @@ hook() { # $1 apply|healthcheck, $2 Tag
 
 ende() { # $1 Ergebnis, $2 Exit-Code
   dk_log "release=$TAG commit=$M_COMMIT ergebnis=$1 dauer=$(( $(date +%s) - BEGINN ))s"
-  printf 'deploy-kit-v2: app=%s release=%s commit=%s ergebnis=%s\n' "$DK_APP" "$TAG" "$M_COMMIT" "$1"
+  printf 'deploy-kit-v2: app=%s release=%s commit=%s ergebnis=%s\n' "$DK_APP" "$TAG" "$M_COMMIT" "$1" || true
   exit "$2"
 }
 
-rueckweg() { # $1 Grund (apply|healthcheck), $2 Exit-Code
-  dk_log "$1 für $TAG fehlgeschlagen – zurück auf ${CUR:-keinen Stand}"
+rueckweg() { # $1 Grund (apply|healthcheck|abbruch), $2 Exit-Code
+  local art="$1-fehler"
+  if [[ "$1" == abbruch ]]; then art=abgebrochen; dk_log "Deploy von $TAG abgebrochen – zurück auf ${CUR:-keinen Stand}"
+  else dk_log "$1 für $TAG fehlgeschlagen – zurück auf ${CUR:-keinen Stand}"; fi
   setze_zeiger current "$CUR"
   setze_zeiger previous "$PREV"
   rm -rf -- "${REL:?}/$TAG"
   if [[ -n "$ALT" ]]; then mv -T "$ALT" "$REL/$TAG"; fi
   if [[ -n "$CUR" ]]; then
-    hook apply "$CUR" || ende "$1-fehler, Rückweg apply $CUR fehlgeschlagen" 43
-    hook healthcheck "$CUR" || ende "$1-fehler, Rückweg healthcheck $CUR fehlgeschlagen" 43
+    hook apply "$CUR" || ende "$art, Rückweg apply $CUR fehlgeschlagen" 43
+    hook healthcheck "$CUR" || ende "$art, Rückweg healthcheck $CUR fehlgeschlagen" 43
   fi
-  ende "$1-fehler, zurück auf ${CUR:-keinen Stand}" "$2"
+  ende "$art, zurück auf ${CUR:-keinen Stand}" "$2"
 }
+# TERM/INT seit dem Umschalten empfangen → Rückweg wie bei einem gescheiterten Hook (Exit 44).
+abgebrochen() { if [[ -n "$SIGNAL" ]]; then dk_log "Signal $SIGNAL empfangen"; rueckweg abbruch 44; fi; }
 
 setze_zeiger current "$TAG"
 setze_zeiger previous "$CUR"
+abgebrochen
 hook apply "$TAG" || rueckweg apply 41  # PRUEFUNG:apply-rueckweg
+abgebrochen
 hook healthcheck "$TAG" || rueckweg healthcheck 42  # PRUEFUNG:health-rueckweg
+abgebrochen
+trap '' TERM INT  # beide Hooks erfolgreich: der Deploy wird zu Ende geführt und vermerkt
 if [[ -n "$ALT" ]]; then rm -rf -- "$ALT"; fi
 printf '%s\n' "$M_SHA" >> "$ANGEWENDET"  # root, 0644 (umask 022)
 

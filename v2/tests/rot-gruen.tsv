@@ -61,3 +61,10 @@
 +	manifest-pruefsumme	20-root	entferne	(Prüfrunde 1, N3) Manifest-Prüfung pruefsumme
 +	install-signers	30-install	sed:v2/server/install-v2.sh:s/^if ! signer_zeile_da 2>\/dev\/null; then  # PRUEFUNG:install-signers$/if ! grep -q "^$SIGNER " "$DK_ETC\/allowed_signers" 2>\/dev\/null; then/	(Prüfrunde 1, N2) Hinweis zu allowed_signers je App
 +	install-conf	30-install	entferne	(Folge-PR) vorhandene App-Konfiguration wird geprüft, ungültig → Exit 5
++	signal-ignorieren	20-root	entferne	(Issue #9) HUP/PIPE ignoriert: Verbindungsabbruch beendet den Deploy nicht
++	signal-ignorieren	20-root	sed:v2/lib/deploy-kit-v2-common.sh:s/ >&2 || true$/ >\&2/	(Issue #9) Protokollausgabe an geschlossene Gegenseite nicht tödlich
++	signal-ignorieren	20-root	sed:v2/server/deploy-kit-v2:s/ "\$M_COMMIT" "\$1" || true$/ "$M_COMMIT" "$1"/	(Issue #9) Ergebniszeile an geschlossene Gegenseite nicht tödlich
++	signal-rueckweg	20-root	entferne	(Issue #9) TERM während des Deploys → Rückweg
++	signal-rueckweg	20-root	sed:v2/server/deploy-kit-v2:/^abgebrochen$/d	(Issue #9) Signal wird nach Umschalten und Hooks ausgewertet
++	sperre-verzeichnis	20-root	entferne	(Issue #11) Sperrverzeichnis unsicher → Abbruch mit Grund
++	sperre-ort	20-root	sed:v2/lib/deploy-kit-v2-common.sh:s#^DK_LOCKDIR=[^ ]*#DK_LOCKDIR=/run/lock#	(Issue #11) Sperre nicht im weltbeschreibbaren /run/lock
