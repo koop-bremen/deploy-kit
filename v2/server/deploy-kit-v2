@@ -56,7 +56,7 @@ dk_root_safe "$SIGNERS" || dk_die "$SIGNERS muss root gehören und darf nur für
 # Sperrdatei vorab anlegen und jeden Deploy blockieren (Issue #11). /run gehört root (0755), anlegen kann es nur root;
 # als tmpfs ist es nach einem Neustart leer, deploy-kit-v2 legt das Verzeichnis dann beim ersten Deploy neu an.
 if [[ ! -e "$DK_LOCKDIR" && ! -L "$DK_LOCKDIR" ]]; then mkdir -m 0755 -- "$DK_LOCKDIR" 2>/dev/null || [[ -d "$DK_LOCKDIR" ]] || dk_die "$DK_LOCKDIR lässt sich nicht anlegen" 10; fi
-dk_root_safe_pfad "$DK_LOCKDIR" || dk_die "$DK_LOCKDIR muss root gehören und darf nur für root schreibbar sein (kein Symlink) – Sperre nicht benutzt, nichts geändert" 10  # PRUEFUNG:sperre-verzeichnis
+{ [[ -d "$DK_LOCKDIR" ]] && dk_root_safe_pfad "$DK_LOCKDIR"; } || dk_die "$DK_LOCKDIR muss root gehören und darf nur für root schreibbar sein (kein Symlink) – Sperre nicht benutzt, nichts geändert" 10  # PRUEFUNG:sperre-verzeichnis
 LOCK="$DK_LOCKDIR/$DK_APP.lock"
 [[ ! -L "$LOCK" ]] || dk_die "$LOCK ist ein Symlink" 60
 exec 9>>"$LOCK"
