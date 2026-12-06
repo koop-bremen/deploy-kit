@@ -554,6 +554,20 @@ deploy_mit_signal() {
   [ "$(aktuell)" = releases/v1.1.0 ]
 }
 
+@test "[signal-hook] Hooks erben HUP/PIPE nicht als ignoriert (Standard-Signalbehandlung)" {
+  # SigIgn der Hook-Shell selbst (/proc/$$, nicht die eines Kindprozesses); erwartet: kein Signal ignoriert.
+  cat > "$HOOKS/apply" <<H
+#!/bin/sh
+echo "apply \$DEPLOY_KIT_RELEASE \$1" >> $W/log
+sed -n 's/^SigIgn:[[:space:]]*//p' /proc/\$\$/status > $W/sigign
+exit 0
+H
+  chmod 0755 "$HOOKS/apply"
+  deploy_ok v1.0.0
+  echo "SigIgn im apply-Hook: $(cat "$W/sigign")"
+  [ "$(cat "$W/sigign")" = 0000000000000000 ]
+}
+
 # ---------------------------------------------------------------- Sperrverzeichnis (Issue #11)
 @test "[sperre-ort] fremder Benutzer legt die Sperrdatei am alten Ort /run/lock an → Deploy läuft trotzdem" {
   install -d -m 1777 /run/lock
@@ -577,4 +591,13 @@ deploy_mit_signal() {
   rm /run/deploy-kit-v2
   [ -z "$(aktuell)" ]
   [ ! -s "$W/log" ]
+}
+@test "[sperre-verzeichnis] Sperrverzeichnis ist eine reguläre root-Datei → Abbruch mit Grund (Exit 10), nichts geändert" {
+  release v1.0.0; S="$(staging v1.0.0 "$W/work/v1.0.0")"
+  install -o root -g root -m 0644 /dev/null /run/deploy-kit-v2
+  run root_v2 "$S"; erwarte 10 "/run/deploy-kit-v2 muss root gehören"
+  [ -f /run/deploy-kit-v2 ] && [ ! -s /run/deploy-kit-v2 ]
+  [ -z "$(aktuell)" ]
+  [ ! -s "$W/log" ]
+  [ -z "$(find /srv/deploy-kit/v2/demo/releases -mindepth 1 -maxdepth 1)" ]
 }

@@ -68,3 +68,5 @@
 +	signal-rueckweg	20-root	sed:v2/server/deploy-kit-v2:/^abgebrochen$/d	(Issue #9) Signal wird nach Umschalten und Hooks ausgewertet
 +	sperre-verzeichnis	20-root	entferne	(Issue #11) Sperrverzeichnis unsicher → Abbruch mit Grund
 +	sperre-ort	20-root	sed:v2/lib/deploy-kit-v2-common.sh:s#^DK_LOCKDIR=[^ ]*#DK_LOCKDIR=/run/lock#	(Issue #11) Sperre nicht im weltbeschreibbaren /run/lock
++	signal-hook	20-root	sed:v2/server/deploy-kit-v2:s/env -i --default-signal /env -i /	(Prüfrunde R1, N1) Hooks erben HUP/PIPE nicht als ignoriert
++	sperre-verzeichnis	20-root	sed:v2/server/deploy-kit-v2:s/ \[\[ -d "\$DK_LOCKDIR" \]\] \&\& / /	(Prüfrunde R1, N3) Sperrverzeichnis ist kein Verzeichnis → Exit 10
