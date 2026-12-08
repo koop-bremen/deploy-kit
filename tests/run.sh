@@ -109,5 +109,64 @@ scheitert "Wrapper: rollback nicht erlaubt" 2 env SSH_ORIGINAL_COMMAND="rollback
 scheitert "Wrapper: Zusatzargumente abgelehnt" 2 env SSH_ORIGINAL_COMMAND="deploy demo v1.0.0 x" "$W" demo
 pruef "Wrapper: status erlaubt (Positivkontrolle)" env SSH_ORIGINAL_COMMAND="status demo" "$W" demo
 
+# 9. Symlinks unter shared/ und im Release: root folgt keinem (Exit 36), Erstbefüllung und bestehende Ziele wie bisher.
+# Jeder Fall ist eine eigene App mit eigenem Manifest, damit kein Zustand aus einem anderen Fall mitspielt.
+app_neu() { # $1 App, $2 Manifest → baut und signiert $1 v1.0.0
+  local a="$1" q="$T/p-$1"
+  mkdir -p "$T/etc/$a" "$T/srv/$a" "$q"/{public,content/home,deploy}
+  cp "$T/etc/demo/allowed_signers" "$T/etc/$a/"
+  printf 'BASE=%s\nHEALTH_URL=file://%s/public/index.html\nKEEP=2\n' "$T/srv/$a" "$T/srv/$a/current" > "$T/etc/$a/app.conf"
+  echo ok > "$q/public/index.html"; echo Startseite > "$q/content/home/home.txt"
+  printf '%s\n' "$2" > "$q/deploy/manifest"
+  git -C "$q" init -q; git -C "$q" add -A; git -C "$q" -c user.email=t@t -c user.name=t commit -qm init
+  "$KIT/ci/package.sh" "$a" v1.0.0 "$q" "$T/out/$a" >/dev/null
+  ssh-keygen -q -Y sign -f "$T/op" -n deploy-kit "$T/out/$a/SHA256SUMS"
+}
+deploy_app() { tar -C "$T/out/$1" -cf - "$1-v1.0.0.tar.gz" SHA256SUMS SHA256SUMS.sig | "$DK" deploy "$1" v1.0.0; }
+mkdir -p "$T/linkziel/a" "$T/linkziel/b"
+
+app_neu sl-shared 'shared-dir content'; ln -s "$T/linkziel/a" "$T/srv/sl-shared/shared"
+scheitert "shared/ ist Symlink: abgelehnt" 36 deploy_app sl-shared
+pruef "shared/ ist Symlink: nichts am Linkziel angelegt" test -z "$(ls -A "$T/linkziel/a")"
+
+app_neu sl-weg 'shared-file site/config/.salt'; mkdir -p "$T/srv/sl-weg/shared"; ln -s "$T/linkziel/b" "$T/srv/sl-weg/shared/site"
+scheitert "Symlink auf dem Weg (shared/site): abgelehnt" 36 deploy_app sl-weg
+pruef "Symlink auf dem Weg: nichts am Linkziel angelegt" test ! -e "$T/linkziel/b/config"
+
+app_neu sl-ziel 'shared-dir content'; mkdir -p "$T/srv/sl-ziel/shared"; ln -s "$T/linkziel/c" "$T/srv/sl-ziel/shared/content"
+scheitert "Ziel ist Symlink ins Leere: abgelehnt" 36 deploy_app sl-ziel
+pruef "Ziel ist Symlink ins Leere: Linkziel nicht angelegt" test ! -e "$T/linkziel/c"
+
+app_neu sl-innen $'shared-dir content\nshared-file content/home/home.txt'
+mkdir -p "$T/srv/sl-innen/shared/content/home"; echo Redaktion > "$T/srv/sl-innen/shared/content/home/home.txt"
+scheitert "shared-file unter shared-dir (Weg im Release über Symlink): abgelehnt" 36 deploy_app sl-innen
+pruef "shared-file unter shared-dir: Redaktionsinhalt erhalten" grep -qx Redaktion "$T/srv/sl-innen/shared/content/home/home.txt"
+
+app_neu sl-schreib $'shared-dir content\nwritable content/cache'
+scheitert "writable unter shared-dir: abgelehnt" 36 deploy_app sl-schreib
+pruef "writable unter shared-dir: nichts in shared/ angelegt" test ! -e "$T/srv/sl-schreib/shared/content/cache"
+
+echo wichtig > "$T/opfer"; app_neu sl-lock 'shared-dir content'; ln -s "$T/opfer" "$T/lock/deploy-kit-sl-lock.lock"
+scheitert "Sperrdatei ist Symlink: abgelehnt" 60 deploy_app sl-lock
+pruef "Sperrdatei ist Symlink: Linkziel unverändert" grep -qx wichtig "$T/opfer"
+rm "$T/lock/deploy-kit-sl-lock.lock"; deploy_app sl-lock >/dev/null 2>&1; rc=$?
+pruef "Positivkontrolle: ohne Symlink-Sperre deployt (exit $rc)" test $rc -eq 0
+
+S="$T/srv/ok-neu"
+app_neu ok-neu $'shared-dir content\nshared-dir site/logs\nshared-file site/config/.salt\nwritable site/cache'
+deploy_app ok-neu >/dev/null 2>&1; rc=$?
+pruef "Erstbefüllung ohne shared/: erfolgreich (exit $rc)" test $rc -eq 0
+pruef "Erstbefüllung: shared/ angelegt, content aus dem Release" grep -qx Startseite "$S/shared/content/home/home.txt"
+pruef "Erstbefüllung: shared-dir ohne Vorlage als leeres Verzeichnis" test -d "$S/shared/site/logs"
+pruef "Erstbefüllung: shared-file ohne Vorlage – Verzeichnis da, Datei nicht" test -d "$S/shared/site/config" -a ! -e "$S/shared/site/config/.salt"
+pruef "Erstbefüllung: Release verweist auf shared/" test "$(readlink "$S/current/site/config/.salt")" = "$S/shared/site/config/.salt"
+pruef "Erstbefüllung: writable ist Verzeichnis im Release" test -d "$S/current/site/cache" -a ! -L "$S/current/site/cache"
+
+mkdir -p "$T/extern/content/home"; echo Extern > "$T/extern/content/home/home.txt"
+app_neu ok-extern 'shared-dir content'; mkdir -p "$T/srv/ok-extern/shared"; ln -s "$T/extern/content" "$T/srv/ok-extern/shared/content"
+deploy_app ok-extern >/dev/null 2>&1; rc=$?
+pruef "bestehendes Ziel (Symlink auf vorhandenes Verzeichnis): erfolgreich (exit $rc)" test $rc -eq 0
+pruef "bestehendes Ziel: Symlink und Inhalt unverändert" test "$(readlink "$T/srv/ok-extern/shared/content")" = "$T/extern/content" -a "$(cat "$T/extern/content/home/home.txt")" = Extern
+
 echo "----"; echo "gelaufen: $GELAUFEN, fehlgeschlagen: $FEHLER"
-[[ $FEHLER -eq 0 && $GELAUFEN -eq 31 ]] || { echo "ERWARTET: 31 Prüfungen, 0 Fehler"; exit 1; }
+[[ $FEHLER -eq 0 && $GELAUFEN -eq 52 ]] || { echo "ERWARTET: 52 Prüfungen, 0 Fehler"; exit 1; }

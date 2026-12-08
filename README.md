@@ -52,7 +52,8 @@ git tag v1.4.0 && git push --tags  ──►  release.yml: ci/package.sh
 | Reproduzierbares Artefakt | `git archive` + feste mtime/Owner + `gzip -n`; in `tests/run.sh` geprüft |
 
 Exit-Codes: 2 Aufruf · 10 Konfiguration · 20 Signatur · 23 kein Schlüssel · 25 Rückschritt · 31 Bündel ·
-32 SHA256SUMS · 33 Prüfsumme · 34 Artefakt/Manifest · 35 Tag mit anderem Inhalt · 40 Backup/Hook · 41 Health · 42 Rollback · 60 Sperre.
+32 SHA256SUMS · 33 Prüfsumme · 34 Artefakt/Manifest · 35 Tag mit anderem Inhalt · 36 Symlink unter `shared/` oder im
+Release-Pfad (nichts angelegt) · 40 Backup/Hook · 41 Health · 42 Rollback · 60 Sperre (auch: Sperrdatei ist ein Symlink).
 
 ## Aufbau
 
@@ -152,6 +153,9 @@ Der SSH-Port des Servers muss für GitHub-Runner erreichbar sein. Für DokuPlus 
 3. **Alles, was Redaktion oder Nutzer erzeugen, steht im Manifest.** Was nicht drinsteht, ist beim nächsten Release weg.
 4. **Erstbefüllung ist einmalig.** Ein `shared-dir`, das in `shared/` fehlt, wird beim ersten Deployment aus dem Release
    kopiert. Danach gewinnt `shared/`; Änderungen an diesem Pfad im Git erreichen die Produktion nicht mehr.
+   Angelegt wird als `RUN_USER`, nicht als root. Liegt auf dem Weg unter `shared/` (oder `shared/` selbst) ein Symlink,
+   bricht das Deployment mit Exit 36 ab. Bereits vorhandene Ziele bleiben unberührt, auch wenn sie Symlinks sind.
+   `shared-*`- und `writable`-Pfade dürfen nicht unter einem anderen `shared-dir` liegen (Exit 36).
 5. **Keine Geheimnisse im Artefakt.** `ci/package.sh` bricht bei `.env`, `*.sqlite`, Schlüsseln, `.salt`, `.license` ab.
    Geheimnisse liegen als `shared-file` auf dem Server.
 6. **Staging ist eine eigene App** (`<app>-staging`) mit eigenem Schlüssel, eigenem `allowed_signers` und optional

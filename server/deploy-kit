@@ -46,14 +46,18 @@ load_conf() {
   [[ "$TESTMODE" == 1 || -n "$RUN_USER" ]] || die "RUN_USER fehlt" 10
   [[ "$KEEP" =~ ^[0-9]+$ && "$KEEP" -ge 2 ]] || die "KEEP muss >= 2 sein" 10
   [[ "$HEALTH_RETRIES" =~ ^[0-9]+$ ]] || die "HEALTH_RETRIES ungültig" 10
-  mkdir -p "$BASE/releases" "$BASE/shared"
+  mkdir -p "$BASE/releases"
+  # shared/ gehört dem Laufzeitnutzer (wie install.sh es anlegt). Übergeben wird nur ein hier neu angelegtes Verzeichnis.
+  if [[ ! -e "$BASE/shared" && ! -L "$BASE/shared" ]]; then mkdir "$BASE/shared"; own "$RUN_USER:$RUN_USER" "$BASE/shared"; fi
 }
 
 check_app() { [[ "$1" =~ $APP_RE ]] || die "ungültiger App-Name" 2; APP="$1"; }
 check_tag() { [[ "$1" =~ $TAG_RE ]] || die "ungültiger Tag '$1' (erwartet vX.Y.Z)" 2; }
 
 lock() {
-  exec 9> "$LOCKDIR/deploy-kit-$APP.lock"
+  # /run/lock ist für alle beschreibbar: keinem dort abgelegten Symlink folgen, nichts kürzen (>> statt >).
+  [[ ! -L "$LOCKDIR/deploy-kit-$APP.lock" ]] || die "$LOCKDIR/deploy-kit-$APP.lock ist ein Symlink" 60
+  exec 9>> "$LOCKDIR/deploy-kit-$APP.lock"
   flock -n 9 || die "ein anderes Deployment für $APP läuft" 60
 }
 
@@ -119,16 +123,37 @@ verify_bundle() { # $1 = Eingangsverzeichnis, $2 = Tag → setzt SIGNER
 }
 
 # ---------------------------------------------------------------- Release vorbereiten
+# Bricht ab, wenn $1 selbst oder ein Teil von $2 unterhalb von $1 ein Symlink ist. shared/ und writable-Verzeichnisse
+# kann der Laufzeitnutzer verändern; root darf dort keinem Symlink folgen.
+kein_symlink() { # $1 = Basis, $2 = relativer Pfad
+  local p="$1" k teile
+  [[ ! -L "$p" ]] || die "$p ist ein Symlink – nichts angelegt" 36
+  IFS=/ read -r -a teile <<< "$2"
+  for k in "${teile[@]}"; do
+    [[ -n "$k" ]] || continue
+    p="$p/$k"
+    [[ ! -L "$p" ]] || die "$p ist ein Symlink – nichts angelegt" 36
+  done
+}
+
 link_shared() { # $1 = Release-Verzeichnis, $2 = dir|file, $3 = Pfad
   local rel="$1" art="$2" pfad="$3" ziel="$BASE/shared/$3"
   [[ "$pfad" =~ $PATH_RE && "$pfad" != *..* ]] || die "unzulässiger Pfad im Manifest: $pfad" 34
+  # Im Release darf der Weg zum Pfad nicht über einen Symlink führen (z. B. ein vorher verknüpftes shared-dir).
+  kein_symlink "$rel" "$(dirname "$pfad")"
   if [[ ! -e "$ziel" ]]; then
-    mkdir -p "$(dirname "$ziel")"
-    # Die App muss eine fehlende Datei (z. B. Kirbys .salt) selbst anlegen können.
-    own "$RUN_USER:$RUN_USER" "$(dirname "$ziel")"
-    if [[ -e "$rel/$pfad" ]]; then cp -a "$rel/$pfad" "$ziel"; log "shared/$pfad aus dem Release angelegt (Erstbefüllung)"
-    elif [[ "$art" == dir ]]; then mkdir -p "$ziel"; fi
-    [[ -e "$ziel" ]] && own -R "$RUN_USER:$RUN_USER" "$ziel"
+    kein_symlink "$BASE/shared" "$pfad"
+    # Angelegt wird als Laufzeitnutzer: neue Verzeichnisse gehören ihm (die App muss z. B. Kirbys .salt selbst
+    # anlegen können), und ein Symlink, der nach der Prüfung entsteht, führt nur dorthin, wo er ohnehin schreiben darf.
+    as_app mkdir -p "$(dirname "$ziel")" || die "shared/$(dirname "$pfad") lässt sich als $RUN_USER nicht anlegen" 36
+    if [[ -e "$rel/$pfad" ]]; then
+      # Das Release ist für den Laufzeitnutzer noch nicht lesbar: root liest, der Laufzeitnutzer schreibt.
+      tar -C "$rel" -cf - -- "$pfad" | as_app tar -C "$BASE/shared" --no-same-owner -xf - \
+        || die "shared/$pfad lässt sich als $RUN_USER nicht anlegen" 36
+      log "shared/$pfad aus dem Release angelegt (Erstbefüllung)"
+    elif [[ "$art" == dir ]]; then
+      as_app mkdir -p "$ziel" || die "shared/$pfad lässt sich als $RUN_USER nicht anlegen" 36
+    fi
   fi
   rm -rf "${rel:?}/$pfad"
   mkdir -p "$(dirname "$rel/$pfad")"
@@ -149,7 +174,7 @@ stage_release() { # $1 = Eingang, $2 = Tag
   [[ -f "$meta" ]] || die "Artefakt ohne .deploy-kit/RELEASE" 34
   grep -qx "app=$APP" "$meta" && grep -qx "tag=$tag" "$meta" || die "RELEASE passt nicht zu $APP $tag" 34
 
-  local art pfad
+  local art pfad schreibbar=()
   if [[ -f "$neu/.deploy-kit/manifest" ]]; then
     while read -r art pfad; do
       [[ -z "$art" || "$art" == \#* ]] && continue
@@ -157,7 +182,7 @@ stage_release() { # $1 = Eingang, $2 = Tag
         shared-dir)  link_shared "$neu" dir "$pfad" ;;
         shared-file) link_shared "$neu" file "$pfad" ;;
         writable)    [[ "$pfad" =~ $PATH_RE && "$pfad" != *..* ]] || die "unzulässiger Pfad: $pfad" 34
-                     mkdir -p "$neu/$pfad" ;;
+                     kein_symlink "$neu" "$pfad"; mkdir -p "$neu/$pfad"; schreibbar+=("$pfad") ;;
         *) die "unbekannte Manifest-Zeile: $art" 34 ;;
       esac
     done < "$neu/.deploy-kit/manifest"
@@ -165,11 +190,12 @@ stage_release() { # $1 = Eingang, $2 = Tag
   # Code gehört root und ist für die Laufzeit nur lesbar; beschreibbar ist nur shared/ und 'writable'.
   own -R "root:${RUN_USER:-root}" "$neu"
   chmod -R u=rwX,g=rX,o= "$neu"
-  if [[ -f "$neu/.deploy-kit/manifest" ]]; then
-    while read -r art pfad; do
-      [[ "$art" == writable ]] && { own -R "$RUN_USER" "$neu/$pfad"; chmod -R u+w "$neu/$pfad"; }
-    done < "$neu/.deploy-kit/manifest"
-  fi
+  # Erst alle Rechte setzen, solange alles root gehört; dann übergeben, tiefste Pfade zuerst: Sobald ein Verzeichnis
+  # dem Laufzeitnutzer gehört, folgt root keinem Pfad mehr, der hindurchführt.
+  for pfad in "${schreibbar[@]}"; do chmod -R u+w "$neu/$pfad"; done
+  while read -r _ pfad; do
+    own -R "$RUN_USER" "$neu/$pfad"
+  done < <(for pfad in "${schreibbar[@]}"; do k="${pfad//[^\/]/}"; printf '%d %s\n' "${#k}" "$pfad"; done | sort -rn)
   printf 'sha256=%s\nsigner=%s\ninstalled=%s\n' "$summe" "$SIGNER" "$(date -u +%FT%TZ)" > "$neu/.deploy-kit/VERIFIED"
   mv -T "$neu" "$rel"
 }
