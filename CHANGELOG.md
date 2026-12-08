@@ -1,10 +1,11 @@
 # Changelog
 
-Versionen entsprechen den Git-Tags (`vX.Y.Z`, v2 unter `v2/`). Tags setzt nur der Owner.
+Versionen entsprechen den Git-Tags `vX.Y.Z` des ganzen Repos (v1 unter `server/`, v2 unter `v2/`). Tags setzt nur der Owner.
 
-## v1.1.0 – unveröffentlicht
+## v2.1.0 – unveröffentlicht
 
-Betrifft nur v1 (`server/deploy-kit`). v2 ist unverändert.
+Minor statt Patch: Pfade unter einem anderen `shared-dir` sind jetzt verboten (Exit 36), das ändert Verhalten.
+Geändert ist nur v1 (`server/deploy-kit`); der Code unter `v2/` ist unverändert.
 
 ### Sicherheit
 - `link_shared()`: Wenn ein `shared-dir`/`shared-file` erstmals angelegt wird, laufen `mkdir` und die Erstbefüllung
@@ -21,6 +22,9 @@ Betrifft nur v1 (`server/deploy-kit`). v2 ist unverändert.
 - Ein fehlendes `shared/` legt `deploy-kit` als `RUN_USER:RUN_USER` an (wie `install.sh`). Ein vorhandenes `shared/`
   und vorhandene Eltern-Verzeichnisse unter `shared/` werden nicht mehr per `chown` übernommen.
 - Gruppe neu angelegter Dateien unter `shared/` ist die primäre Gruppe von `RUN_USER` (vorher fest `RUN_USER`).
+
+## v2.0.0
+- deploy-kit v2 unter `v2/` (signiertes Manifest, Forced Command, Hooks); v1 unverändert.
 
 ## v1 (daf1eab)
 - Erste Version: signierte Releases, Forced Command, atomare Aktivierung; `package.sh` für Unterverzeichnisse.
