@@ -40,6 +40,10 @@ exitcode "style-Befund außerhalb von v2/, server/, ci/ (ab warning)" 0 "$(repo 
 exitcode "Dockerfile-Zeile ohne Digest" 2 \
   "$(repo ohne-digest a.sh $'#!/usr/bin/env bash\ntrue' tools/shellcheck/Dockerfile 'FROM koalaman/shellcheck:v0.12.0')"
 exitcode "Dockerfile ohne FROM-Zeile" 2 "$(repo ohne-from a.sh $'#!/usr/bin/env bash\ntrue' tools/shellcheck/Dockerfile '# leer')"
+exitcode "Dockerfile mit zwei FROM-Zeilen" 2 \
+  "$(repo zwei-from a.sh $'#!/usr/bin/env bash\ntrue' tools/shellcheck/Dockerfile "$(grep '^FROM ' "$KIT/tools/shellcheck/Dockerfile")"$'\n'"$(grep '^FROM ' "$KIT/tools/shellcheck/Dockerfile")")"
+exitcode "nicht startbares Image (docker run scheitert) wird als Exit 2 gemeldet" 2 \
+  "$(repo kein-image a.sh $'#!/usr/bin/env bash\ntrue' tools/shellcheck/Dockerfile "FROM localhost/gibt-es-nicht:v0@sha256:$(printf '0%.0s' {1..64})")"
 
 echo "----"; echo "gelaufen: $GELAUFEN, fehlgeschlagen: $FEHLER"
-[[ $FEHLER -eq 0 && $GELAUFEN -eq 13 ]] || { echo "ERWARTET: 13 Prüfungen, 0 Fehler"; exit 1; }
+[[ $FEHLER -eq 0 && $GELAUFEN -eq 15 ]] || { echo "ERWARTET: 15 Prüfungen, 0 Fehler"; exit 1; }

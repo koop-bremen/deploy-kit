@@ -72,7 +72,7 @@ docs/UPDATES.md          Update- und Lieferketten-Strategie (Dependabot, OSV, np
 tests/run.sh             Ende-zu-Ende-Test (68 Prüfungen, ohne root, ohne Netz)
 tests/run-root.sh        startet tests/root.sh als root im Wegwerf-Container (17 Prüfungen: runuser, chown, Sperre)
 tests/package.sh         Regressionstest ci/package.sh: App an der Wurzel und im Unterverzeichnis (19 Prüfungen)
-tests/shellcheck.sh      Test für bin/shellcheck: Dateiauswahl, Severity, Image-Pin und Exit-Code (13 Prüfungen, Docker)
+tests/shellcheck.sh      Test für bin/shellcheck: Dateiauswahl, Severity, Image-Pin und Exit-Code (15 Prüfungen, Docker)
 bin/shellcheck           shellcheck für alle Shell-Dateien des Repos (Image aus tools/shellcheck/Dockerfile)
 tools/shellcheck/Dockerfile  nur die FROM-Zeile: shellcheck-Image mit Tag und Digest (Dependabot aktualisiert sie)
 ```
@@ -223,7 +223,8 @@ Prüfen: `bin/shellcheck` – shellcheck (`-x`) für alle per `git ls-files` erf
 ohne Endung mit bash/sh-Shebang) in zwei Durchläufen: Dateien unter `v2/`, `server/` und `ci/` mit Standard-Severity
 (bis style), alle übrigen ab `warning`. Das Image steht als einzige Zeile `FROM koalaman/shellcheck:<tag>@sha256:<digest>`
 in `tools/shellcheck/Dockerfile` (nur ausgelesen, kein Build; Dependabot aktualisiert sie). Exit 1 bei Befunden in
-einem der Durchläufe, Exit 2 ohne gültige FROM-Zeile mit Digest. `*.bats` werden bewusst nicht geprüft.
+einem der Durchläufe, Exit 2 bei Aufruf-, Konfigurations- oder Docker-Fehler (keine gültige FROM-Zeile mit Digest,
+Image nicht startbar; ein Docker-Code wie 125 wird auf 2 abgebildet). `*.bats` werden bewusst nicht geprüft.
 Ausnahmen nur einzeln an der Stelle: `# shellcheck disable=SCxxxx  # Grund: …`. Test des Befehls: `tests/shellcheck.sh`.
 
 ## deploy-kit v2 (ab v2.0.0)

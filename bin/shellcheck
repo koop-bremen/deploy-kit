@@ -10,7 +10,8 @@
 # `source` wird verfolgt (-x, Pfade relativ zum geprüften Skript).
 # Image: einzige FROM-Zeile in tools/shellcheck/Dockerfile, per Digest gepinnt (nur ausgelesen, kein Build;
 # Dependabot aktualisiert die Zeile). Läuft ohne Netz, Repo nur lesend, als eigener User.
-# Exit-Code: 0 = keine Befunde, 1 = Befunde in mindestens einem Durchlauf, 2 = Aufruf-/Konfigurationsfehler.
+# Exit-Code: 0 = keine Befunde, 1 = Befunde in mindestens einem Durchlauf, 2 = Aufruf-, Konfigurations- oder Docker-Fehler
+# (jeder andere Code, z. B. 125 von `docker run` bei nicht startbarem Image, wird auf 2 abgebildet).
 set -euo pipefail
 
 ROOT="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
@@ -54,4 +55,5 @@ rc=0; r2=0
 pruefe "Standard-Severity (v2/, server/, ci/)" standard "${STRENG[@]}" || rc=$?
 pruefe "ab warning (übrige)" warning "${WARNUNG[@]}" || r2=$?
 (( r2 > rc )) && rc=$r2
+(( rc > 2 )) && rc=2   # docker run selbst gescheitert (z. B. 125) oder shellcheck-Fehlercode: einheitlich 2
 exit "$rc"
