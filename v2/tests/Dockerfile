@@ -3,5 +3,5 @@
 FROM debian:13
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-      bats jq sudo openssh-client shellcheck bsdutils util-linux procps passwd ca-certificates tar coreutils git curl \
+      bats jq sudo openssh-client bsdutils util-linux procps passwd ca-certificates tar coreutils git curl \
  && rm -rf /var/lib/apt/lists/*

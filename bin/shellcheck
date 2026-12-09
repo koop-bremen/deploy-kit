@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# Einheitlicher shellcheck-Lauf für das ganze Repo (lokal, im Agenten-Worktree, in CI).
+#
+#   bin/shellcheck
+#
+# Prüft alle per `git ls-files` erfassten Shell-Dateien: Endung .sh oder .bash sowie Dateien ohne Endung mit
+# bash/sh-Shebang. Zwei Durchläufe:
+#   - Dateien unter v2/, server/ und ci/ mit Standard-Severity (bis style),
+#   - alle übrigen ab warning (-S warning).
+# `source` wird verfolgt (-x, Pfade relativ zum geprüften Skript).
+# Image: einzige FROM-Zeile in tools/shellcheck/Dockerfile, per Digest gepinnt (nur ausgelesen, kein Build;
+# Dependabot aktualisiert die Zeile). Läuft ohne Netz, Repo nur lesend, als eigener User.
+# Exit-Code: 0 = keine Befunde, 1 = Befunde in mindestens einem Durchlauf, 2 = Aufruf-, Konfigurations- oder Docker-Fehler
+# (jeder andere Code, z. B. 125 von `docker run` bei nicht startbarem Image, wird auf 2 abgebildet).
+set -euo pipefail
+
+ROOT="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
+
+DOCKERFILE="$ROOT/tools/shellcheck/Dockerfile"
+FROM=()
+if [[ -f "$DOCKERFILE" ]]; then mapfile -t FROM < <(grep -E '^[[:space:]]*FROM[[:space:]]' "$DOCKERFILE" || true); fi
+if [[ ${#FROM[@]} -ne 1 || ! "${FROM[0]}" =~ ^[[:space:]]*FROM[[:space:]]+([^[:space:]]+@sha256:[0-9a-f]{64})[[:space:]]*$ ]]; then
+  echo "bin/shellcheck: tools/shellcheck/Dockerfile braucht genau eine Zeile 'FROM <image>:<tag>@sha256:<digest>'" >&2
+  exit 2
+fi
+IMAGE="${BASH_REMATCH[1]}"
+
+STRENG=(); WARNUNG=()
+while IFS= read -r -d '' f; do
+  [[ -f "$ROOT/$f" ]] || continue
+  name="${f##*/}"
+  case "$name" in
+    *.sh | *.bash) ;;
+    *.*) continue ;;
+    *) erste=""; IFS= read -r erste < "$ROOT/$f" || true
+       [[ "$erste" =~ ^#!(/usr/bin/env[[:space:]]+|/[^[:space:]]*/)(ba)?sh([[:space:]]|$) ]] || continue ;;
+  esac
+  case "$f" in
+    v2/* | server/* | ci/*) STRENG+=("$f") ;;
+    *) WARNUNG+=("$f") ;;
+  esac
+done < <(git -C "$ROOT" ls-files -z)
+
+(( ${#STRENG[@]} + ${#WARNUNG[@]} > 0 )) || { echo "bin/shellcheck: keine Shell-Dateien gefunden" >&2; exit 2; }
+
+pruefe() { # $1 Beschriftung, $2 "standard" oder "warning", Rest: Dateien
+  local text="$1" opt=(); [[ "$2" == warning ]] && opt=(-S warning); shift 2
+  (( $# > 0 )) || return 0
+  echo "bin/shellcheck: $# Dateien, $text" >&2
+  docker run --rm --network none --user "$(id -u):$(id -g)" \
+    -v "$ROOT:/mnt:ro" -w /mnt "$IMAGE" "${opt[@]}" -x -P SCRIPTDIR -- "$@"
+}
+
+rc=0; r2=0
+pruefe "Standard-Severity (v2/, server/, ci/)" standard "${STRENG[@]}" || rc=$?
+pruefe "ab warning (übrige)" warning "${WARNUNG[@]}" || r2=$?
+(( r2 > rc )) && rc=$r2
+(( rc > 2 )) && rc=2   # docker run selbst gescheitert (z. B. 125) oder shellcheck-Fehlercode: einheitlich 2
+exit "$rc"

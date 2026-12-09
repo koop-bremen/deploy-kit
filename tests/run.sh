@@ -51,15 +51,15 @@ pruef "Artefakt ist reproduzierbar" cmp -s "$T/sum1" "$T/out/repro/SHA256SUMS"
 
 # 2. Negativ: unsigniert, fremd signiert, manipuliert, Zusatzdatei, falscher Tag – bevor irgendetwas aktiv ist
 scheitert "ohne .sig abgelehnt" 31 bash -c "$(declare -f buendel); T=$T; buendel v1.0.0 demo-v1.0.0.tar.gz SHA256SUMS | $DK deploy demo v1.0.0"
-cp -r "$T/out/v1.0.0" "$T/out/fremd"; rm "$T/out/fremd/SHA256SUMS.sig"
+cp -R "$T/out/v1.0.0" "$T/out/fremd"; rm "$T/out/fremd/SHA256SUMS.sig"
 ssh-keygen -q -Y sign -f "$T/fremd" -n deploy-kit "$T/out/fremd/SHA256SUMS"
 scheitert "fremder Schlüssel abgelehnt" 20 bash -c "tar -C $T/out/fremd -cf - demo-v1.0.0.tar.gz SHA256SUMS SHA256SUMS.sig | $DK deploy demo v1.0.0"
-cp -r "$T/out/v1.0.0" "$T/out/ns"; rm "$T/out/ns/SHA256SUMS.sig"
+cp -R "$T/out/v1.0.0" "$T/out/ns"; rm "$T/out/ns/SHA256SUMS.sig"
 ssh-keygen -q -Y sign -f "$T/op" -n anderer-namespace "$T/out/ns/SHA256SUMS"
 scheitert "falscher Namespace abgelehnt" 20 bash -c "tar -C $T/out/ns -cf - demo-v1.0.0.tar.gz SHA256SUMS SHA256SUMS.sig | $DK deploy demo v1.0.0"
-cp -r "$T/out/v1.0.0" "$T/out/manip"; echo x >> "$T/out/manip/demo-v1.0.0.tar.gz"
+cp -R "$T/out/v1.0.0" "$T/out/manip"; echo x >> "$T/out/manip/demo-v1.0.0.tar.gz"
 scheitert "manipuliertes Archiv abgelehnt" 33 bash -c "tar -C $T/out/manip -cf - demo-v1.0.0.tar.gz SHA256SUMS SHA256SUMS.sig | $DK deploy demo v1.0.0"
-cp -r "$T/out/v1.0.0" "$T/out/extra"; echo böse > "$T/out/extra/evil.sh"
+cp -R "$T/out/v1.0.0" "$T/out/extra"; echo böse > "$T/out/extra/evil.sh"
 scheitert "Zusatzdatei im Bündel abgelehnt" 31 bash -c "tar -C $T/out/extra -cf - demo-v1.0.0.tar.gz SHA256SUMS SHA256SUMS.sig evil.sh | $DK deploy demo v1.0.0"
 mkdir -p "$T/out/link"; cp "$T/out/v1.0.0/demo-v1.0.0.tar.gz" "$T/out/v1.0.0/SHA256SUMS.sig" "$T/out/link/"
 ln -s /etc/passwd "$T/out/link/SHA256SUMS"
@@ -208,5 +208,19 @@ deploy_app ok-extern >/dev/null 2>&1; rc=$?
 pruef "bestehendes Ziel (Symlink auf vorhandenes Verzeichnis): erfolgreich (exit $rc)" test $rc -eq 0
 pruef "bestehendes Ziel: Symlink und Inhalt unverändert" test "$(readlink "$T/srv/ok-extern/shared/content")" = "$T/extern/content" -a "$(cat "$T/extern/content/home/home.txt")" = Extern
 
+# 10. .deploy-kit/RELEASE muss zu App und Tag des Aufrufs passen (Exit 34), auch bei gültiger Signatur
+rel_fremd() { # $1 App, $2 App im RELEASE, $3 Tag im RELEASE → signiertes Bündel $1 v1.0.0
+  local o="$T/out/$1"
+  app_neu "$1" 'writable site/cache'
+  rm -rf "$o" "$T/rel-$1"; "$KIT/ci/package.sh" "$2" "$3" "$T/p-$1" "$T/rel-$1" >/dev/null
+  mkdir -p "$o"; mv "$T/rel-$1/$2-$3.tar.gz" "$o/$1-v1.0.0.tar.gz"
+  (cd "$o" && sha256sum "$1-v1.0.0.tar.gz" > SHA256SUMS)
+  ssh-keygen -q -Y sign -f "$T/op" -n deploy-kit "$o/SHA256SUMS"
+}
+rel_fremd rel-app andere-app v1.0.0
+scheitert "RELEASE mit fremder App abgelehnt" 34 deploy_app rel-app
+rel_fremd rel-tag rel-tag v9.9.9
+scheitert "RELEASE mit fremdem Tag abgelehnt" 34 deploy_app rel-tag
+
 echo "----"; echo "gelaufen: $GELAUFEN, fehlgeschlagen: $FEHLER"
-[[ $FEHLER -eq 0 && $GELAUFEN -eq 66 ]] || { echo "ERWARTET: 66 Prüfungen, 0 Fehler"; exit 1; }
+[[ $FEHLER -eq 0 && $GELAUFEN -eq 68 ]] || { echo "ERWARTET: 68 Prüfungen, 0 Fehler"; exit 1; }

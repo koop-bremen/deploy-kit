@@ -50,6 +50,11 @@ Gemergt wird erst danach.
 
 ### Tests
 
+- Prüfen: `bin/shellcheck` (alle Shell-Dateien, muss mit Exit 0 enden): `v2/`, `server/` und `ci/` mit
+  Standard-Severity (bis style), alle übrigen ab `warning`. Image per Digest in `tools/shellcheck/Dockerfile`
+  (einzige FROM-Zeile, Dependabot). Ausnahmen nur inline an der Stelle mit Grund, nie global oder per `.shellcheckrc`.
+  Exit-Codes: 0 keine Befunde, 1 Befunde, 2 Aufruf-, Konfigurations- oder Docker-Fehler.
+  `*.bats` werden bewusst nicht geprüft. Test des Befehls: `tests/shellcheck.sh`.
 - v1: `bash tests/run.sh` und `bash tests/package.sh`, ohne root (TESTMODE, kein `runuser`, kein `chown`). Was nur
   als root prüfbar ist (`runuser`, `chown`, Eigentümer, Sperre), steht in `tests/root.sh` und läuft über
   `tests/run-root.sh` als root im Wegwerf-Container (kein Netz, Repo nur lesend). Nie direkt auf einem Host

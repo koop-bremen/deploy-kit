@@ -69,9 +69,12 @@ ops/deploy-sign          deine Freigabe: prüfen, signieren, hochladen, Deploy s
 .github/workflows/       wiederverwendbare Workflows: release, deploy, deps-audit, dependabot-automerge
 templates/project/       Vorlagen für ein Projekt-Repo (Workflows, deploy/manifest, dependabot.yml, .npmrc)
 docs/UPDATES.md          Update- und Lieferketten-Strategie (Dependabot, OSV, npm-Härtung)
-tests/run.sh             Ende-zu-Ende-Test (66 Prüfungen, ohne root, ohne Netz)
+tests/run.sh             Ende-zu-Ende-Test (68 Prüfungen, ohne root, ohne Netz)
 tests/run-root.sh        startet tests/root.sh als root im Wegwerf-Container (17 Prüfungen: runuser, chown, Sperre)
-tests/package.sh         Regressionstest ci/package.sh: App an der Wurzel und im Unterverzeichnis (18 Prüfungen)
+tests/package.sh         Regressionstest ci/package.sh: App an der Wurzel und im Unterverzeichnis (19 Prüfungen)
+tests/shellcheck.sh      Test für bin/shellcheck: Dateiauswahl, Severity, Image-Pin und Exit-Code (15 Prüfungen, Docker)
+bin/shellcheck           shellcheck für alle Shell-Dateien des Repos (Image aus tools/shellcheck/Dockerfile)
+tools/shellcheck/Dockerfile  nur die FROM-Zeile: shellcheck-Image mit Tag und Digest (Dependabot aktualisiert sie)
 ```
 
 Serverlayout je App:
@@ -211,10 +214,18 @@ verfügbar ist, ist nicht geprüft). Andernfalls wird `ci/` pro Projekt kopiert.
 ## Test
 
 ```bash
-tests/run.sh      # erwartet: "gelaufen: 66, fehlgeschlagen: 0"
-tests/package.sh  # erwartet: "gelaufen: 18, fehlgeschlagen: 0"
+tests/run.sh      # erwartet: "gelaufen: 68, fehlgeschlagen: 0"
+tests/package.sh  # erwartet: "gelaufen: 19, fehlgeschlagen: 0"
 tests/run-root.sh # Docker; erwartet: "gelaufen: 17, fehlgeschlagen: 0"
 ```
+
+Prüfen: `bin/shellcheck` – shellcheck (`-x`) für alle per `git ls-files` erfassten Shell-Dateien (`.sh`, `.bash`,
+ohne Endung mit bash/sh-Shebang) in zwei Durchläufen: Dateien unter `v2/`, `server/` und `ci/` mit Standard-Severity
+(bis style), alle übrigen ab `warning`. Das Image steht als einzige Zeile `FROM koalaman/shellcheck:<tag>@sha256:<digest>`
+in `tools/shellcheck/Dockerfile` (nur ausgelesen, kein Build; Dependabot aktualisiert sie). Exit 1 bei Befunden in
+einem der Durchläufe, Exit 2 bei Aufruf-, Konfigurations- oder Docker-Fehler (keine gültige FROM-Zeile mit Digest,
+Image nicht startbar; ein Docker-Code wie 125 wird auf 2 abgebildet). `*.bats` werden bewusst nicht geprüft.
+Ausnahmen nur einzeln an der Stelle: `# shellcheck disable=SCxxxx  # Grund: …`. Test des Befehls: `tests/shellcheck.sh`.
 
 ## deploy-kit v2 (ab v2.0.0)
 
@@ -263,6 +274,6 @@ Anleitungen:
 Tests (Docker, kein Netz im Container, Repo nur lesend):
 
 ```bash
-v2/tests/run-v2.sh                        # shellcheck, alle bats-Dateien, Rot-Grün in vier Teilen
+v2/tests/run-v2.sh                        # bin/shellcheck (ganzes Repo), alle bats-Dateien, Rot-Grün in vier Teilen
 v2/tests/run-v2.sh 20-root rot-gruen-2    # einzelne Teile
 ```

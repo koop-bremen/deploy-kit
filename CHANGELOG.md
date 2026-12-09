@@ -6,7 +6,18 @@ Versionen entsprechen den Git-Tags `vX.Y.Z` des ganzen Repos (v1 unter `server/`
 
 Minor statt Patch: Manifeste mit Pfaden unter einem `shared-dir`/`shared-file` werden abgelehnt (Exit 34), die Sperre
 liegt in einem anderen Verzeichnis, neue Exit-Codes 36 und 37. Geändert ist nur v1 (`server/deploy-kit`); der Code
-unter `v2/` ist unverändert. Belegt durch `tests/run.sh` (66 Prüfungen) und `tests/root.sh` (17, als root im Container).
+unter `v2/` ist unverändert. Belegt durch `tests/run.sh` (68 Prüfungen) und `tests/root.sh` (17, als root im Container).
+
+### Prüfung
+- Neuer Prüfbefehl `bin/shellcheck` (shellcheck 0.12.0) für alle Shell-Dateien: `v2/`, `server/` und `ci/` mit
+  Standard-Severity (bis style), alle übrigen ab `warning`. Das Image steht per Digest in
+  `tools/shellcheck/Dockerfile` und wird von Dependabot aktualisiert. `*.bats` werden bewusst nicht geprüft.
+  `v2/tests/run-v2.sh shellcheck` ruft ihn auf; das v2-Testimage installiert `shellcheck` nicht mehr.
+  Befunde behoben: `cp -r` → `cp -R` in `ci/package.sh` und `tests/run.sh` (gleiches Verhalten mit GNU cp),
+  `grep -q` ohne Pipe in `v2/tests/rot-gruen.sh`, in `server/deploy-kit` die RELEASE-Prüfung geklammert
+  (`{ A && B; } || die`, gleiches Verhalten; neue Prüfungen in `tests/run.sh` für fremde App und fremden Tag).
+  `ci/package.sh` und `server/deploy-kit` ändern sich damit byteweise. Consumer aktualisieren den Hash beim nächsten
+  deploy-kit-Update; Verhalten unverändert.
 
 ### Sicherheit
 - `link_shared()`: Wird ein `shared-dir`/`shared-file` erstmals angelegt, laufen `mkdir` und die Erstbefüllung als
