@@ -48,12 +48,14 @@ git tag v1.4.0 && git push --tags  ──►  release.yml: ci/package.sh
 | Redaktionsdaten überleben jedes Release und jeden Rollback | `deploy/manifest`: `shared-dir`/`shared-file` liegen in `<base>/shared/` |
 | Code für die Laufzeit nur lesbar | Release gehört `root:<run-user>`, `chmod u=rwX,g=rX,o=`; beschreibbar nur `shared/` und `writable` |
 | Health-Check mit automatischem Zurückschalten | `HEALTH_URL` (optional `HEALTH_RESOLVE` für die Zeit vor der DNS-Umstellung) |
-| Kein gleichzeitiges Deployment | `flock` je App |
+| Kein gleichzeitiges Deployment | `flock` je App in `/run/deploy-kit` (root, 0755; Sperrdatei root-eigen, reguläre Datei, kein Symlink/FIFO); wartet höchstens 30 s auf eine gehaltene Sperre |
 | Reproduzierbares Artefakt | `git archive` + feste mtime/Owner + `gzip -n`; in `tests/run.sh` geprüft |
 
 Exit-Codes: 2 Aufruf · 10 Konfiguration · 20 Signatur · 23 kein Schlüssel · 25 Rückschritt · 31 Bündel ·
-32 SHA256SUMS · 33 Prüfsumme · 34 Artefakt/Manifest · 35 Tag mit anderem Inhalt · 36 Symlink unter `shared/` oder im
-Release-Pfad (nichts angelegt) · 40 Backup/Hook · 41 Health · 42 Rollback · 60 Sperre (auch: Sperrdatei ist ein Symlink).
+32 SHA256SUMS · 33 Prüfsumme · 34 Artefakt/Manifest (auch: Pfad unter einem `shared-dir`/`shared-file`) ·
+35 Tag mit anderem Inhalt · 36 Symlink unter `shared/` oder im Release-Pfad (nichts angelegt) ·
+37 unter `shared/` als `RUN_USER` nicht anlegbar (Meldung nennt das Verzeichnis) · 40 Backup/Hook · 41 Health ·
+42 Rollback · 60 Sperre (belegt nach Zeitlimit, oder Sperrverzeichnis/-datei nicht root-eigen, Symlink, FIFO).
 
 ## Aufbau
 
@@ -67,7 +69,8 @@ ops/deploy-sign          deine Freigabe: prüfen, signieren, hochladen, Deploy s
 .github/workflows/       wiederverwendbare Workflows: release, deploy, deps-audit, dependabot-automerge
 templates/project/       Vorlagen für ein Projekt-Repo (Workflows, deploy/manifest, dependabot.yml, .npmrc)
 docs/UPDATES.md          Update- und Lieferketten-Strategie (Dependabot, OSV, npm-Härtung)
-tests/run.sh             Ende-zu-Ende-Test (31 Prüfungen, ohne root, ohne Netz)
+tests/run.sh             Ende-zu-Ende-Test (66 Prüfungen, ohne root, ohne Netz)
+tests/run-root.sh        startet tests/root.sh als root im Wegwerf-Container (17 Prüfungen: runuser, chown, Sperre)
 tests/package.sh         Regressionstest ci/package.sh: App an der Wurzel und im Unterverzeichnis (18 Prüfungen)
 ```
 
@@ -154,8 +157,12 @@ Der SSH-Port des Servers muss für GitHub-Runner erreichbar sein. Für DokuPlus 
 4. **Erstbefüllung ist einmalig.** Ein `shared-dir`, das in `shared/` fehlt, wird beim ersten Deployment aus dem Release
    kopiert. Danach gewinnt `shared/`; Änderungen an diesem Pfad im Git erreichen die Produktion nicht mehr.
    Angelegt wird als `RUN_USER`, nicht als root. Liegt auf dem Weg unter `shared/` (oder `shared/` selbst) ein Symlink,
-   bricht das Deployment mit Exit 36 ab. Bereits vorhandene Ziele bleiben unberührt, auch wenn sie Symlinks sind.
-   `shared-*`- und `writable`-Pfade dürfen nicht unter einem anderen `shared-dir` liegen (Exit 36).
+   bricht das Deployment mit Exit 36 ab; darf `RUN_USER` ein Verzeichnis nicht anlegen, mit Exit 37. Bereits vorhandene
+   Ziele bleiben unberührt, auch wenn sie Symlinks sind.
+   Das Manifest wird vor der ersten Änderung ganz geprüft: Kein Eintrag darf gleich einem `shared-dir`/`shared-file`
+   sein oder darunter liegen, gleich in welcher Reihenfolge (Exit 34). Ein `writable` unter einem anderen `writable` ist
+   erlaubt; root übergibt jeden `writable`-Baum mit genau einem `chown -R`, solange er noch ganz root gehört. Eine
+   Voraussetzung wie `fs.protected_hardlinks=1` ist dafür nicht nötig (belegt in `tests/root.sh`).
 5. **Keine Geheimnisse im Artefakt.** `ci/package.sh` bricht bei `.env`, `*.sqlite`, Schlüsseln, `.salt`, `.license` ab.
    Geheimnisse liegen als `shared-file` auf dem Server.
 6. **Staging ist eine eigene App** (`<app>-staging`) mit eigenem Schlüssel, eigenem `allowed_signers` und optional
@@ -204,8 +211,9 @@ verfügbar ist, ist nicht geprüft). Andernfalls wird `ci/` pro Projekt kopiert.
 ## Test
 
 ```bash
-tests/run.sh      # erwartet: "gelaufen: 31, fehlgeschlagen: 0"
+tests/run.sh      # erwartet: "gelaufen: 66, fehlgeschlagen: 0"
 tests/package.sh  # erwartet: "gelaufen: 18, fehlgeschlagen: 0"
+tests/run-root.sh # Docker; erwartet: "gelaufen: 17, fehlgeschlagen: 0"
 ```
 
 ## deploy-kit v2 (ab v2.0.0)
