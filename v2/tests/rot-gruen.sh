@@ -27,7 +27,7 @@ while IFS=$'\t' read -r nr id datei mutation testfall; do
       [[ -n "$treffer" ]] || { echo "| $nr | $testfall | $id | – | KEINE PRÜFZEILE | – |"; fehler=1; continue; }
       while IFS= read -r f; do
         # keine Fortsetzungszeile vor der Prüfzeile (sonst wäre die Mutation unsauber)
-        if grep -B1 "# PRUEFUNG:$id\$" "$f" | grep -q "\\\\\$"; then echo "| $nr | $testfall | $id | – | PRÜFZEILE MEHRZEILIG | – |"; fehler=1; continue 2; fi
+        if grep -q "\\\\\$" < <(grep -B1 "# PRUEFUNG:$id\$" "$f"); then echo "| $nr | $testfall | $id | – | PRÜFZEILE MEHRZEILIG | – |"; fehler=1; continue 2; fi
         sed -i "s|^.*# PRUEFUNG:$id\$|:  # MUTIERT $id|" "$f"
         bash -n "$f" || { echo "| $nr | $testfall | $id | – | MUTANT SYNTAXFEHLER | – |"; fehler=1; continue 2; }
       done <<< "$treffer"

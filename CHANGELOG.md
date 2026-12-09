@@ -8,6 +8,12 @@ Minor statt Patch: Manifeste mit Pfaden unter einem `shared-dir`/`shared-file` w
 liegt in einem anderen Verzeichnis, neue Exit-Codes 36 und 37. Geändert ist nur v1 (`server/deploy-kit`); der Code
 unter `v2/` ist unverändert. Belegt durch `tests/run.sh` (66 Prüfungen) und `tests/root.sh` (17, als root im Container).
 
+### Prüfung
+- Neuer Prüfbefehl `bin/shellcheck` (shellcheck 0.12.0, Image per Digest gepinnt) für alle Shell-Dateien;
+  `v2/tests/run-v2.sh shellcheck` ruft ihn auf. Befunde behoben: `cp -r` → `cp -R` in `ci/package.sh` und
+  `tests/run.sh` (gleiches Verhalten mit GNU cp), `grep -q` ohne Pipe in `v2/tests/rot-gruen.sh`.
+  `ci/package.sh` ändert sich damit byteweise (vendorende Consumer: SHA-256 neu eintragen).
+
 ### Sicherheit
 - `link_shared()`: Wird ein `shared-dir`/`shared-file` erstmals angelegt, laufen `mkdir` und die Erstbefüllung als
   `RUN_USER` (`runuser`), nicht mehr als root (`mkdir -p`, `chown`, `cp -a`, `chown -R`). Vorher wird geprüft, ob

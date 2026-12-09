@@ -19,6 +19,7 @@ app() { # $1 Zielverzeichnis: minimale App mit Manifest, Hook und eigenem .env (
   echo "hallo" > "$1/public/index.html"
   printf 'writable site/cache\n' > "$1/deploy/manifest"
   printf '#!/bin/sh\ntrue\n' > "$1/deploy/hooks/pre-activate"; chmod +x "$1/deploy/hooks/pre-activate"
+  mkdir -p "$1/deploy/hooks/lib"; printf 'true\n' > "$1/deploy/hooks/lib/gemeinsam.sh"  # Unterverzeichnis (cp -R)
   echo "GEHEIM=1" > "$1/.env"
 }
 
@@ -29,6 +30,7 @@ pruef "Wurzel: Artefakt gebaut (exit $rc)" test $rc -eq 0
 inhalt "$T/out/root/demo-v1.0.0.tar.gz" > "$T/root.lst" 2>/dev/null
 pruef "Wurzel: Anwendung enthalten" grep -qx public/index.html "$T/root.lst"
 pruef "Wurzel: Manifest und Hook übernommen" grep -qx .deploy-kit/hooks/pre-activate "$T/root.lst"
+pruef "Wurzel: Unterverzeichnis von deploy/hooks übernommen" grep -qx .deploy-kit/hooks/lib/gemeinsam.sh "$T/root.lst"
 pruef "Wurzel: deploy/ und .env entfernt" bash -c "! grep -qE '^(deploy/|\.env)' '$T/root.lst'"
 
 # 2. App im Unterverzeichnis, Aufruf wie in release.yml (cwd = Repo-Wurzel, relativer source_dir)
@@ -70,4 +72,4 @@ echo "site/geheim.key" > "$M/dokuplus-standalone/deploy/exclude"; commit "$M" "e
 pruef "Unterverzeichnis: deploy/exclude entfernt Pfad vor der Sperre (exit $rc)" test $rc -eq 0
 
 echo "----"; echo "gelaufen: $GELAUFEN, fehlgeschlagen: $FEHLER"
-[[ $FEHLER -eq 0 && $GELAUFEN -eq 18 ]] || { echo "ERWARTET: 18 Prüfungen, 0 Fehler"; exit 1; }
+[[ $FEHLER -eq 0 && $GELAUFEN -eq 19 ]] || { echo "ERWARTET: 19 Prüfungen, 0 Fehler"; exit 1; }
