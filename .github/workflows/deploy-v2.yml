@@ -1,0 +1,122 @@
+# deploy-kit v2 – wiederverwendbarer Deploy-Workflow (Spezifikation 3.7).
+# Transportiert ein von Hendrik signiertes Release (manifest.json, manifest.sig, Artefakte) per SSH über den
+# Sprungrechner (Konto ci-jump) an den Forced Command deploy-kit-ssh-v2 des Ziels. Die Freigabe prüft der Server
+# selbst (Signatur, Namespace deploy-kit-v2@<app>, not_after); dieser Workflow kann sie nicht ersetzen.
+#
+# Secrets kommen ausschließlich aus dem Environment (inputs.environment):
+#   <APP>_SSH_PRIVATE_KEY   privater CI-Schlüssel (app in Großbuchstaben, "-" → "_")
+#   <APP>_SSH_KNOWN_HOSTS   Host-Schlüssel des Ziels ([<target_ip>]:<target_port>) und [<FALCON_IPV4>]:<FALCON_SSH_PORT>
+# Kein ssh-keyscan. Keine Actions (nur Bordmittel des Runners: bash, gh, jq, tar, ssh).
+name: deploy-kit v2 deploy
+
+on:
+  workflow_call:
+    inputs:
+      app:         { required: true, type: string }
+      environment: { required: true, type: string }
+      tag:         { required: true, type: string }
+      jump_host:   { required: true, type: string }
+      jump_port:   { required: true, type: string }
+      target_ip:   { required: true, type: string }
+      target_port: { required: true, type: string }
+      deploy_user: { required: true, type: string }
+      target_name: { required: true, type: string }
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    if: github.triggering_actor == 'koop-bremen'
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    # Gekoppelt an die Zeitlimits am Server (apps/<app>.conf, Standard apply_timeout=600, healthcheck_timeout=120):
+    # schlimmster Fall = apply + healthcheck + Rückweg (apply + healthcheck des vorigen Stands), je +10 s kill-after
+    # = 2 × (600 + 120) + 4 × 10 s ≈ 24,7 min, dazu Laden und Übertragen der Nutzlast. 35 min, damit der Job nicht
+    # abbricht, während der Server noch arbeitet (CI-Status ≠ Serverzustand). Wer die Zeitlimits erhöht, erhöht
+    # diesen Wert mit: timeout-minutes ≥ (2 × (apply_timeout + healthcheck_timeout) + 40) / 60 + 10.
+    timeout-minutes: 35
+    concurrency:
+      group: deploy-kit-v2-${{ inputs.app }}-${{ inputs.environment }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    steps:
+      - name: Eingaben prüfen (vor jedem SSH)
+        id: pruefen
+        env:
+          APP: ${{ inputs.app }}
+          TAG: ${{ inputs.tag }}
+          JUMP_HOST: ${{ inputs.jump_host }}
+          JUMP_PORT: ${{ inputs.jump_port }}
+          TARGET_IP: ${{ inputs.target_ip }}
+          TARGET_PORT: ${{ inputs.target_port }}
+          DEPLOY_USER: ${{ inputs.deploy_user }}
+          TARGET_NAME: ${{ inputs.target_name }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$1"; exit 1; }
+          for v in APP TAG JUMP_HOST JUMP_PORT TARGET_IP TARGET_PORT DEPLOY_USER TARGET_NAME; do
+            [[ -n "${!v}" ]] || fail "Eingabe ${v,,} fehlt"
+          done
+          [[ "$APP" =~ ^[a-z][a-z0-9-]{1,30}$ ]] || fail "app ungültig"
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "tag muss vX.Y.Z sein"
+          [[ "$JUMP_HOST" =~ ^[A-Za-z0-9.:-]+$ && "$TARGET_IP" =~ ^[0-9A-Fa-f.:]+$ ]] || fail "jump_host/target_ip ungültig"
+          [[ "$JUMP_PORT" =~ ^[0-9]{1,5}$ && "$TARGET_PORT" =~ ^[0-9]{1,5}$ ]] || fail "Port ungültig"
+          [[ "$DEPLOY_USER" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || fail "deploy_user ungültig"
+          [[ "$TARGET_NAME" =~ ^[A-Za-z0-9._-]{1,64}$ ]] || fail "target_name ungültig"
+          praefix="${APP^^}"; echo "praefix=${praefix//-/_}" >> "$GITHUB_OUTPUT"
+          echo "Deploy $APP $TAG nach $TARGET_NAME über den Sprungrechner"
+
+      - name: Signiertes Release laden
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP: ${{ inputs.app }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$1"; exit 1; }
+          D="$RUNNER_TEMP/nutzlast"; rm -rf "$D"; mkdir -p "$D"
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -D "$D" -p manifest.json -p manifest.sig
+          [[ -s "$D/manifest.sig" ]] || fail "manifest.sig fehlt – Release ist nicht signiert"
+          jq -e --arg app "$APP" --arg tag "$TAG" \
+            '.format == "deploy-kit-v2" and .app == $app and .release == $tag' "$D/manifest.json" >/dev/null \
+            || fail "Manifest passt nicht zu $APP $TAG"
+          mapfile -t NAMEN < <(jq -r '.files[].name' "$D/manifest.json")
+          [[ ${#NAMEN[@]} -gt 0 ]] || fail "Manifest ohne Dateien"
+          for n in "${NAMEN[@]}"; do
+            [[ "$n" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$ && "$n" != manifest.json && "$n" != manifest.sig ]] \
+              || fail "unzulässiger Dateiname im Manifest"
+            gh release download "$TAG" -R "$GITHUB_REPOSITORY" -D "$D" -p "$n"
+          done
+          tar -C "$D" -cf "$RUNNER_TEMP/nutzlast.tar" manifest.json manifest.sig "${NAMEN[@]}"
+
+      - name: Ausrollen (SSH über den Sprungrechner)
+        env:
+          TAG: ${{ inputs.tag }}
+          JUMP_HOST: ${{ inputs.jump_host }}
+          JUMP_PORT: ${{ inputs.jump_port }}
+          TARGET_IP: ${{ inputs.target_ip }}
+          TARGET_PORT: ${{ inputs.target_port }}
+          DEPLOY_USER: ${{ inputs.deploy_user }}
+          SSH_KEY: ${{ secrets[format('{0}_SSH_PRIVATE_KEY', steps.pruefen.outputs.praefix)] }}
+          SSH_KNOWN_HOSTS: ${{ secrets[format('{0}_SSH_KNOWN_HOSTS', steps.pruefen.outputs.praefix)] }}
+        run: |
+          set -euo pipefail
+          [[ -n "$SSH_KEY" && -n "$SSH_KNOWN_HOSTS" ]] || { echo "::error::Environment-Secrets fehlen"; exit 1; }
+          umask 077
+          KEY="$RUNNER_TEMP/id_deploy"; KNOWN="$RUNNER_TEMP/known_hosts"
+          printf '%s\n' "$SSH_KEY" > "$KEY"
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$KNOWN"
+          OPTS=(-o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes
+                -o UserKnownHostsFile="$KNOWN" -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=20
+                -o ServerAliveInterval=15 -o ServerAliveCountMax=4)
+          # ServerAlive: tote Verbindung nach ~60 s erkennen statt bis zum Job-Timeout zu hängen. Bricht sie ab,
+          # führt deploy-kit-v2 auf dem Ziel den Deploy bzw. Rückweg trotzdem zu Ende (Issue #9); Ergebnis im Journal.
+          ssh -i "$KEY" -p "$TARGET_PORT" "${OPTS[@]}" \
+            -o ProxyCommand="ssh -i $KEY -p $JUMP_PORT -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$KNOWN -o GlobalKnownHostsFile=/dev/null -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -W %h:%p ci-jump@$JUMP_HOST" \
+            "$DEPLOY_USER@$TARGET_IP" "deploy $TAG" < "$RUNNER_TEMP/nutzlast.tar"
+
+      - name: Schlüssel und Nutzlast entfernen
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/id_deploy" "$RUNNER_TEMP/known_hosts" "$RUNNER_TEMP/nutzlast" "$RUNNER_TEMP/nutzlast.tar"

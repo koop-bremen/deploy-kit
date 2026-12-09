@@ -11,7 +11,8 @@ set -euo pipefail
 umask 027
 
 ETC="${DEPLOY_KIT_ETC:-/etc/deploy-kit}"
-LOCKDIR="${DEPLOY_KIT_LOCKDIR:-/run/lock}"
+LOCKDIR="${DEPLOY_KIT_LOCKDIR:-/run/deploy-kit}"  # root, 0755; nicht das für alle beschreibbare /run/lock
+LOCK_WAIT="${DEPLOY_KIT_LOCK_WAIT:-30}"         # Sekunden, die auf eine gehaltene Sperre gewartet wird
 LOGDIR="${DEPLOY_KIT_LOGDIR:-/var/log/deploy-kit}"
 TESTMODE="${DEPLOY_KIT_TESTMODE:-0}"          # nur tests/run.sh: kein chown, kein Benutzerwechsel
 MAX_BYTES="${DEPLOY_KIT_MAX_BYTES:-536870912}" # 512 MiB je Bündel
@@ -46,15 +47,40 @@ load_conf() {
   [[ "$TESTMODE" == 1 || -n "$RUN_USER" ]] || die "RUN_USER fehlt" 10
   [[ "$KEEP" =~ ^[0-9]+$ && "$KEEP" -ge 2 ]] || die "KEEP muss >= 2 sein" 10
   [[ "$HEALTH_RETRIES" =~ ^[0-9]+$ ]] || die "HEALTH_RETRIES ungültig" 10
-  mkdir -p "$BASE/releases" "$BASE/shared"
+  mkdir -p "$BASE/releases"
+  # shared/ gehört dem Laufzeitnutzer (wie install.sh es anlegt). Übergeben wird nur ein hier neu angelegtes Verzeichnis.
+  if [[ ! -e "$BASE/shared" && ! -L "$BASE/shared" ]]; then mkdir "$BASE/shared"; own "$RUN_USER:$RUN_USER" "$BASE/shared"; fi
 }
 
 check_app() { [[ "$1" =~ $APP_RE ]] || die "ungültiger App-Name" 2; APP="$1"; }
 check_tag() { [[ "$1" =~ $TAG_RE ]] || die "ungültiger Tag '$1' (erwartet vX.Y.Z)" 2; }
 
+# Eigentümer, den Sperrverzeichnis und Sperrdatei haben müssen: root, in tests/run.sh der Testnutzer.
+sperr_uid() { if [[ "$TESTMODE" == 1 ]]; then id -u; else echo 0; fi; }
+nur_eigen_schreibbar() { # $1 Pfad, $2 uid: kein Symlink, gehört $2, weder für Gruppe noch für andere schreibbar
+  [[ -e "$1" && ! -L "$1" && "$(stat -c %u "$1")" == "$2" ]] && (( (8#$(stat -c %a "$1") & 8#022) == 0 ))
+}
+
 lock() {
-  exec 9> "$LOCKDIR/deploy-kit-$APP.lock"
-  flock -n 9 || die "ein anderes Deployment für $APP läuft" 60
+  # Wie v2 (Issue #11): eigenes Verzeichnis statt /run/lock. Dort könnte jeder lokale Nutzer die Sperrdatei vorab
+  # anlegen (Symlink, FIFO, dauerhaft gehaltene Sperre). /run gehört root und ist tmpfs; angelegt wird bei Bedarf.
+  local datei="$LOCKDIR/deploy-kit-$APP.lock" uid p
+  uid="$(sperr_uid)"
+  [[ "$LOCK_WAIT" =~ ^[0-9]{1,4}$ ]] || die "DEPLOY_KIT_LOCK_WAIT ungültig" 10
+  if [[ ! -e "$LOCKDIR" && ! -L "$LOCKDIR" ]]; then mkdir -m 0755 -- "$LOCKDIR" 2>/dev/null || [[ -d "$LOCKDIR" ]] || die "$LOCKDIR lässt sich nicht anlegen" 60; fi
+  { [[ -d "$LOCKDIR" ]] && nur_eigen_schreibbar "$LOCKDIR" "$uid"; } \
+    || die "$LOCKDIR muss ein Verzeichnis von uid $uid sein, nur für diese schreibbar, kein Symlink – Sperre nicht benutzt, nichts geändert" 60
+  if [[ "$TESTMODE" != 1 ]]; then
+    p="$(dirname "$LOCKDIR")"
+    while [[ "$p" != / ]]; do nur_eigen_schreibbar "$p" 0 || die "$p muss root gehören und nur für root schreibbar sein (Sperrverzeichnis)" 60; p="$(dirname "$p")"; done
+  fi
+  [[ ! -L "$datei" ]] || die "$datei ist ein Symlink – Sperre nicht benutzt, nichts geändert" 60
+  [[ ! -e "$datei" || -f "$datei" ]] || die "$datei ist keine reguläre Datei (z. B. FIFO) – Sperre nicht benutzt, nichts geändert" 60
+  exec 9>> "$datei"
+  { [[ -f "$datei" ]] && nur_eigen_schreibbar "$datei" "$uid"; } \
+    || die "$datei gehört nicht uid $uid oder ist für andere schreibbar – Sperre nicht benutzt, nichts geändert" 60
+  flock -w "$LOCK_WAIT" 9 \
+    || die "Sperre $datei wird seit $LOCK_WAIT s von einem anderen Prozess gehalten (läuft ein anderes Deployment für $APP?) – nichts geändert" 60
 }
 
 current_tag() { local t; t="$(readlink "$BASE/current" 2>/dev/null || true)"; echo "${t##*/}"; }
@@ -119,16 +145,75 @@ verify_bundle() { # $1 = Eingangsverzeichnis, $2 = Tag → setzt SIGNER
 }
 
 # ---------------------------------------------------------------- Release vorbereiten
-link_shared() { # $1 = Release-Verzeichnis, $2 = dir|file, $3 = Pfad
+# Bricht ab, wenn $1 selbst oder ein Teil von $2 unterhalb von $1 ein Symlink ist. shared/ und writable-Verzeichnisse
+# kann der Laufzeitnutzer verändern; root darf dort keinem Symlink folgen.
+kein_symlink() { # $1 = Basis, $2 = relativer Pfad (leer: nur die Basis)
+  local p="$1" k teile
+  [[ ! -L "$p" ]] || die "$p ist ein Symlink – nichts angelegt" 36
+  IFS=/ read -r -a teile <<< "$2"
+  for k in "${teile[@]}"; do
+    [[ -n "$k" ]] || continue
+    p="$p/$k"
+    [[ ! -L "$p" ]] || die "$p ist ein Symlink – nichts angelegt" 36
+  done
+}
+
+# Pfad ohne leere und "."-Komponenten ("a//./b/" → "a/b"), damit Pfade komponentenweise vergleichbar sind.
+norm_pfad() {
+  local k teile aus=()
+  IFS=/ read -r -a teile <<< "$1"
+  for k in "${teile[@]}"; do [[ -z "$k" || "$k" == . ]] || aus+=("$k"); done
+  local IFS=/; printf '%s' "${aus[*]}"
+}
+
+# Liest das ganze Manifest, bevor irgendetwas angelegt wird → MAN_ART[], MAN_PFAD[] (normalisiert).
+# Kein Eintrag darf gleich einem shared-dir/shared-file sein oder darunter liegen, unabhängig von der Reihenfolge:
+# Der Weg dorthin führt im Release über den Symlink nach shared/, den der Laufzeitnutzer verändern kann.
+pruefe_manifest() { # $1 = Manifest
+  local art pfad n i j
+  MAN_ART=(); MAN_PFAD=()
+  while read -r art pfad; do
+    [[ -z "$art" || "$art" == \#* ]] && continue
+    case "$art" in shared-dir|shared-file|writable) ;; *) die "unbekannte Manifest-Zeile: $art" 34 ;; esac
+    [[ "$pfad" =~ $PATH_RE && "$pfad" != *..* ]] || die "unzulässiger Pfad im Manifest: $pfad" 34
+    n="$(norm_pfad "$pfad")"
+    [[ -n "$n" ]] || die "unzulässiger Pfad im Manifest: $pfad" 34
+    MAN_ART+=("$art"); MAN_PFAD+=("$n")
+  done < "$1"
+  for i in "${!MAN_PFAD[@]}"; do
+    for j in "${!MAN_PFAD[@]}"; do
+      [[ $i != "$j" && "${MAN_ART[$j]}" == shared-* ]] || continue
+      [[ "${MAN_PFAD[$i]}" == "${MAN_PFAD[$j]}" || "${MAN_PFAD[$i]}/" == "${MAN_PFAD[$j]}/"* ]] \
+        && die "Manifest: ${MAN_ART[$i]} ${MAN_PFAD[$i]} liegt in ${MAN_ART[$j]} ${MAN_PFAD[$j]} – nicht erlaubt, nichts angelegt" 34
+    done
+  done
+  return 0
+}
+
+# Anlegen als Laufzeitnutzer gescheitert: nennt das nächste vorhandene Verzeichnis mit Eigentümer und Rechten.
+nicht_anlegbar() { # $1 = Pfad unter shared/
+  local p="$BASE/shared/$1"
+  while [[ ! -e "$p" && "$p" != "$BASE/shared" ]]; do p="$(dirname "$p")"; done
+  die "shared/$1 lässt sich als ${RUN_USER:-Laufzeitnutzer} nicht anlegen: ${p#"$BASE"/} ist $(stat -c '%U:%G %a' "$p") – Eigentümer/Rechte prüfen, nichts aktiviert" 37
+}
+
+link_shared() { # $1 = Release-Verzeichnis, $2 = dir|file, $3 = Pfad (von pruefe_manifest geprüft)
   local rel="$1" art="$2" pfad="$3" ziel="$BASE/shared/$3"
-  [[ "$pfad" =~ $PATH_RE && "$pfad" != *..* ]] || die "unzulässiger Pfad im Manifest: $pfad" 34
+  # Zweite Linie zu pruefe_manifest: Im Release führt der Weg zum Pfad nicht über einen Symlink.
+  kein_symlink "$rel" "$(dirname "$pfad")"
   if [[ ! -e "$ziel" ]]; then
-    mkdir -p "$(dirname "$ziel")"
-    # Die App muss eine fehlende Datei (z. B. Kirbys .salt) selbst anlegen können.
-    own "$RUN_USER:$RUN_USER" "$(dirname "$ziel")"
-    if [[ -e "$rel/$pfad" ]]; then cp -a "$rel/$pfad" "$ziel"; log "shared/$pfad aus dem Release angelegt (Erstbefüllung)"
-    elif [[ "$art" == dir ]]; then mkdir -p "$ziel"; fi
-    [[ -e "$ziel" ]] && own -R "$RUN_USER:$RUN_USER" "$ziel"
+    kein_symlink "$BASE/shared" "$pfad"
+    # Angelegt wird als Laufzeitnutzer: neue Verzeichnisse gehören ihm (die App muss z. B. Kirbys .salt selbst
+    # anlegen können), und ein Symlink, der nach der Prüfung entsteht, führt nur dorthin, wo er ohnehin schreiben darf.
+    as_app mkdir -p "$(dirname "$ziel")" 2>/dev/null || nicht_anlegbar "$(dirname "$pfad")"
+    if [[ -e "$rel/$pfad" ]]; then
+      # Das Release ist für den Laufzeitnutzer noch nicht lesbar: root liest, der Laufzeitnutzer schreibt.
+      tar -C "$rel" -cf - -- "$pfad" | as_app tar -C "$BASE/shared" --no-same-owner -xf - 2>/dev/null \
+        || nicht_anlegbar "$pfad"
+      log "shared/$pfad aus dem Release angelegt (Erstbefüllung)"
+    elif [[ "$art" == dir ]]; then
+      as_app mkdir -p "$ziel" 2>/dev/null || nicht_anlegbar "$pfad"
+    fi
   fi
   rm -rf "${rel:?}/$pfad"
   mkdir -p "$(dirname "$rel/$pfad")"
@@ -147,29 +232,33 @@ stage_release() { # $1 = Eingang, $2 = Tag
   tar -xzf "$inbox/$APP-$tag.tar.gz" -C "$neu" --no-same-owner --no-same-permissions
   local meta="$neu/.deploy-kit/RELEASE"
   [[ -f "$meta" ]] || die "Artefakt ohne .deploy-kit/RELEASE" 34
-  grep -qx "app=$APP" "$meta" && grep -qx "tag=$tag" "$meta" || die "RELEASE passt nicht zu $APP $tag" 34
+  { grep -qx "app=$APP" "$meta" && grep -qx "tag=$tag" "$meta"; } || die "RELEASE passt nicht zu $APP $tag" 34
 
-  local art pfad
-  if [[ -f "$neu/.deploy-kit/manifest" ]]; then
-    while read -r art pfad; do
-      [[ -z "$art" || "$art" == \#* ]] && continue
-      case "$art" in
-        shared-dir)  link_shared "$neu" dir "$pfad" ;;
-        shared-file) link_shared "$neu" file "$pfad" ;;
-        writable)    [[ "$pfad" =~ $PATH_RE && "$pfad" != *..* ]] || die "unzulässiger Pfad: $pfad" 34
-                     mkdir -p "$neu/$pfad" ;;
-        *) die "unbekannte Manifest-Zeile: $art" 34 ;;
-      esac
-    done < "$neu/.deploy-kit/manifest"
-  fi
+  local i pfad q obenauf schreibbar=()
+  MAN_ART=(); MAN_PFAD=()
+  [[ -f "$neu/.deploy-kit/manifest" ]] && pruefe_manifest "$neu/.deploy-kit/manifest"
+  for i in "${!MAN_PFAD[@]}"; do
+    pfad="${MAN_PFAD[$i]}"
+    case "${MAN_ART[$i]}" in
+      shared-dir)  link_shared "$neu" dir "$pfad" ;;
+      shared-file) link_shared "$neu" file "$pfad" ;;
+      writable)    kein_symlink "$neu" "$pfad"; mkdir -p "$neu/$pfad"
+                   # Ein writable unter einem anderen writable übergibt dessen chown -R mit; sonst liefe root später
+                   # rekursiv durch einen Baum, der dem Laufzeitnutzer schon gehört (Hardlinks).
+                   obenauf=1
+                   for q in "${MAN_PFAD[@]}"; do [[ "$pfad/" == "$q/"?* ]] && obenauf=0; done
+                   for q in "${schreibbar[@]}"; do [[ "$pfad" == "$q" ]] && obenauf=0; done
+                   (( obenauf )) && schreibbar+=("$pfad") ;;
+    esac
+  done
   # Code gehört root und ist für die Laufzeit nur lesbar; beschreibbar ist nur shared/ und 'writable'.
+  kein_symlink "$neu" ""
   own -R "root:${RUN_USER:-root}" "$neu"
   chmod -R u=rwX,g=rX,o= "$neu"
-  if [[ -f "$neu/.deploy-kit/manifest" ]]; then
-    while read -r art pfad; do
-      [[ "$art" == writable ]] && { own -R "$RUN_USER" "$neu/$pfad"; chmod -R u+w "$neu/$pfad"; }
-    done < "$neu/.deploy-kit/manifest"
-  fi
+  # Rechte setzen, solange alles root gehört; danach jeden writable-Baum mit genau einem chown -R übergeben. Jeder Baum
+  # gehört dabei noch vollständig root, und die Bäume liegen nicht ineinander.
+  for pfad in "${schreibbar[@]}"; do kein_symlink "$neu" "$pfad"; chmod -R u+w "$neu/$pfad"; done
+  for pfad in "${schreibbar[@]}"; do kein_symlink "$neu" "$pfad"; own -R "$RUN_USER" "$neu/$pfad"; done
   printf 'sha256=%s\nsigner=%s\ninstalled=%s\n' "$summe" "$SIGNER" "$(date -u +%FT%TZ)" > "$neu/.deploy-kit/VERIFIED"
   mv -T "$neu" "$rel"
 }

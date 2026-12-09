@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# deploy-kit v2 – Forced Command des Deploy-Users einer App (installiert nach /usr/local/bin).
+#
+#   authorized_keys: restrict,from="…",command="/usr/local/bin/deploy-kit-ssh-v2 <app>" <schlüssel>
+#
+# Die App kommt ausschließlich aus authorized_keys. SSH_ORIGINAL_COMMAND darf genau sein:
+#   deploy vX.Y.Z   tar-Nutzlast auf stdin (manifest.json, manifest.sig, Artefakte)
+#   status          aktuelle und vorige Release-Kennung
+# Alles andere: Exit 2, ohne Shell, ohne Auswertung.
+set -euo pipefail
+umask 077
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+DK_PROG=deploy-kit-ssh-v2
+# shellcheck source=../lib/deploy-kit-v2-common.sh
+. /usr/local/lib/deploy-kit-v2/common.sh
+
+[[ $# -eq 1 ]] || dk_die "genau ein Argument (app) erwartet" 2
+[[ "$1" =~ $DK_APP_RE ]] || dk_die "ungültiger App-Name" 2  # PRUEFUNG:ssh-app-regex
+[[ -f "$DK_ETC/apps/$1.conf" ]] || dk_die "App nicht eingerichtet" 2  # PRUEFUNG:ssh-app-conf
+DK_APP="$1"
+dk_load_conf "$DK_APP"
+[[ "$(id -un)" == "$CONF_deploy_user" ]] || dk_die "falscher Benutzer für $DK_APP" 2
+
+KOMMANDO="${SSH_ORIGINAL_COMMAND-}"
+
+if [[ "$KOMMANDO" == status ]]; then
+  printf 'current=%s\nprevious=%s\n' "$(dk_zeiger current)" "$(dk_zeiger previous)"
+  exit 0
+fi
+
+[[ "$KOMMANDO" =~ ^deploy\ ([^[:space:]]+)$ ]] || dk_die "Kommando nicht erlaubt" 2  # PRUEFUNG:ssh-kommando
+TAG="${BASH_REMATCH[1]}"
+[[ "$TAG" =~ $DK_TAG_RE ]] || dk_die "ungültiger Tag" 2  # PRUEFUNG:ssh-tag-regex
+
+STAGING_ROOT="$DK_VAR/$DK_APP/staging"
+[[ -d "$STAGING_ROOT" && ! -L "$STAGING_ROOT" ]] || dk_die "$STAGING_ROOT fehlt" 10
+NUTZLAST="$(mktemp "$STAGING_ROOT/.nutzlast.XXXXXXXX")"
+STAGING="$(mktemp -d "$STAGING_ROOT/$TAG.XXXXXXXX")"
+trap 'rm -rf -- "$NUTZLAST" "$STAGING"' EXIT  # PRUEFUNG:staging-weg
+
+# Größengrenze: höchstens max_payload_mb lesen, ein Byte mehr bedeutet Abbruch.
+head -c "$((DK_MAX_BYTES + 1))" > "$NUTZLAST"
+(( $(stat -c %s "$NUTZLAST") <= DK_MAX_BYTES )) || dk_die "Nutzlast größer als ${CONF_max_payload_mb} MiB" 31  # PRUEFUNG:ssh-groesse
+
+# Vor dem Entpacken: Namen, Typen, Gesamtgröße (auch ausgepackte Größe, z. B. sparse) prüfen.
+NAMEN="$(tar -tf "$NUTZLAST" 2>/dev/null)" || dk_die "Nutzlast ist kein tar" 30
+LISTE="$(tar --numeric-owner -tvf "$NUTZLAST" 2>/dev/null)" || dk_die "Nutzlast ist kein tar" 30
+[[ -n "$NAMEN" ]] || dk_die "Nutzlast ist leer" 30
+while IFS= read -r n; do
+  dk_name_ok "$n" || [[ "$n" == manifest.json || "$n" == manifest.sig ]] || dk_die "unzulässiger Name in der Nutzlast (Pfad, .., absolut oder Sonderzeichen)" 30  # PRUEFUNG:ssh-tar-name
+done <<< "$NAMEN"
+[[ "$(cut -c1 <<< "$LISTE" | sort -u)" == "-" ]] || dk_die "Nutzlast enthält Nicht-Dateien (Symlink, Hardlink, Gerät, Verzeichnis)" 30  # PRUEFUNG:ssh-tar-typ
+[[ -z "$(sort <<< "$NAMEN" | uniq -d)" ]] || dk_die "Name doppelt in der Nutzlast" 30
+(( $(awk '{ s += $3 } END { printf "%d", s }' <<< "$LISTE") <= DK_MAX_BYTES )) || dk_die "ausgepackte Nutzlast zu groß" 31
+
+tar -xf "$NUTZLAST" -C "$STAGING" --no-same-owner --no-same-permissions
+rm -f -- "$NUTZLAST"
+
+[[ -f "$STAGING/manifest.json" ]] || dk_die "manifest.json fehlt" 30
+VORHANDEN="$(find "$STAGING" -mindepth 1 -maxdepth 1 -printf '%f\n' | sort)"
+ERWARTET="$(dk_erwartet "$STAGING/manifest.json")"
+[[ -z "$(comm -23 <(printf '%s\n' "$VORHANDEN") <(printf '%s\n' "$ERWARTET"))" ]] || dk_die "Datei nicht im Manifest" 30  # PRUEFUNG:ssh-zusatz
+[[ -z "$(comm -13 <(printf '%s\n' "$VORHANDEN") <(printf '%s\n' "$ERWARTET"))" ]] || dk_die "Datei aus dem Manifest fehlt" 30  # PRUEFUNG:ssh-fehlt
+
+rc=0
+sudo -n "$DK_LIBEXEC" deploy "$DK_APP" "$STAGING" < /dev/null || rc=$?
+exit "$rc"

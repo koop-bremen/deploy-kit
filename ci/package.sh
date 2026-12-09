@@ -44,7 +44,7 @@ fi
 
 mkdir -p .deploy-kit
 cp deploy/manifest .deploy-kit/manifest
-if [[ -d deploy/hooks ]]; then cp -r deploy/hooks .deploy-kit/hooks; chmod -R a+rx .deploy-kit/hooks; fi
+if [[ -d deploy/hooks ]]; then cp -R deploy/hooks .deploy-kit/hooks; chmod -R a+rx .deploy-kit/hooks; fi
 if [[ -f deploy/exclude ]]; then
   while read -r p; do
     [[ -z "$p" || "$p" == \#* ]] && continue
