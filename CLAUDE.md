@@ -51,7 +51,9 @@ Gemergt wird erst danach.
 ### Tests
 
 - v1: `bash tests/run.sh` und `bash tests/package.sh`, ohne root (TESTMODE, kein `runuser`, kein `chown`). Was nur
-  als root prüfbar ist (`runuser`, Eigentümer), wird zusätzlich als root im Wegwerf-Container belegt und im PR benannt.
+  als root prüfbar ist (`runuser`, `chown`, Eigentümer, Sperre), steht in `tests/root.sh` und läuft über
+  `tests/run-root.sh` als root im Wegwerf-Container (kein Netz, Repo nur lesend). Nie direkt auf einem Host
+  ausführen. Neue root-Abwehr bekommt dort einen Test.
 - v2: `v2/tests/run-v2.sh` (bats im Container). Jede Zeile mit `# PRUEFUNG:<id>` ist eine Sicherheitsprüfung;
   `v2/tests/rot-gruen.sh` weist nach, dass der zugehörige Test ohne sie fehlschlägt. Neue Prüfungen bekommen eine
   solche Markierung und einen Eintrag in `v2/tests/rot-gruen.tsv`.
@@ -59,6 +61,6 @@ Gemergt wird erst danach.
 
 ### Versionen und Consumer
 
-- Tags `vX.Y.Z` gelten für das ganze Repo (v1 und v2), Einträge in `CHANGELOG.md` (kommt mit PR #23). Tags setzt nur Hendrik.
+- Tags `vX.Y.Z` gelten für das ganze Repo (v1 und v2), Einträge in `CHANGELOG.md`. Tags setzt nur Hendrik.
 - Consumer vendoren einzelne Dateien und prüfen sie gegen feste SHA-256 bzw. auf Byte-Gleichheit. Änderungen an
   Consumer-Repos laufen als eigener Auftrag dort.
