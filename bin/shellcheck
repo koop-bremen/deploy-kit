@@ -4,33 +4,54 @@
 #   bin/shellcheck
 #
 # Prüft alle per `git ls-files` erfassten Shell-Dateien: Endung .sh oder .bash sowie Dateien ohne Endung mit
-# bash/sh-Shebang. Severity ab warning, `source` wird verfolgt (-x, Pfade relativ zum geprüften Skript).
-# Läuft im offiziellen shellcheck-Image, per Digest gepinnt (kein Netz, Repo nur lesend, eigener User).
-# Exit-Code = Exit-Code von shellcheck (0 = keine Befunde).
+# bash/sh-Shebang. Zwei Durchläufe:
+#   - Dateien unter v2/, server/ und ci/ mit Standard-Severity (bis style),
+#   - alle übrigen ab warning (-S warning).
+# `source` wird verfolgt (-x, Pfade relativ zum geprüften Skript).
+# Image: einzige FROM-Zeile in tools/shellcheck/Dockerfile, per Digest gepinnt (nur ausgelesen, kein Build;
+# Dependabot aktualisiert die Zeile). Läuft ohne Netz, Repo nur lesend, als eigener User.
+# Exit-Code: 0 = keine Befunde, 1 = Befunde in mindestens einem Durchlauf, 2 = Aufruf-/Konfigurationsfehler.
 set -euo pipefail
 
-# koalaman/shellcheck:v0.12.0 – Digest beim Aktualisieren mit `docker pull` + `docker inspect` neu ermitteln.
-IMAGE="koalaman/shellcheck:v0.12.0@sha256:58f379f5dc85dd049c9795f66706745f7cf9c8638f5149f4a5b87c0d42de4149"
-
 ROOT="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
-ORDNER="$(basename "$ROOT" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9_.\n-' '-')"
 
-DATEIEN=()
+DOCKERFILE="$ROOT/tools/shellcheck/Dockerfile"
+FROM=()
+if [[ -f "$DOCKERFILE" ]]; then mapfile -t FROM < <(grep -E '^[[:space:]]*FROM[[:space:]]' "$DOCKERFILE" || true); fi
+if [[ ${#FROM[@]} -ne 1 || ! "${FROM[0]}" =~ ^[[:space:]]*FROM[[:space:]]+([^[:space:]]+@sha256:[0-9a-f]{64})[[:space:]]*$ ]]; then
+  echo "bin/shellcheck: tools/shellcheck/Dockerfile braucht genau eine Zeile 'FROM <image>:<tag>@sha256:<digest>'" >&2
+  exit 2
+fi
+IMAGE="${BASH_REMATCH[1]}"
+
+STRENG=(); WARNUNG=()
 while IFS= read -r -d '' f; do
   [[ -f "$ROOT/$f" ]] || continue
   name="${f##*/}"
   case "$name" in
-    *.sh | *.bash) DATEIEN+=("$f") ;;
-    *.*) ;;
+    *.sh | *.bash) ;;
+    *.*) continue ;;
     *) erste=""; IFS= read -r erste < "$ROOT/$f" || true
-       if [[ "$erste" =~ ^#!(/usr/bin/env[[:space:]]+|/[^[:space:]]*/)(ba)?sh([[:space:]]|$) ]]; then
-         DATEIEN+=("$f")
-       fi ;;
+       [[ "$erste" =~ ^#!(/usr/bin/env[[:space:]]+|/[^[:space:]]*/)(ba)?sh([[:space:]]|$) ]] || continue ;;
+  esac
+  case "$f" in
+    v2/* | server/* | ci/*) STRENG+=("$f") ;;
+    *) WARNUNG+=("$f") ;;
   esac
 done < <(git -C "$ROOT" ls-files -z)
 
-(( ${#DATEIEN[@]} > 0 )) || { echo "bin/shellcheck: keine Shell-Dateien gefunden" >&2; exit 2; }
-echo "bin/shellcheck: ${#DATEIEN[@]} Dateien" >&2
+(( ${#STRENG[@]} + ${#WARNUNG[@]} > 0 )) || { echo "bin/shellcheck: keine Shell-Dateien gefunden" >&2; exit 2; }
 
-exec docker run --rm --name "$ORDNER-shellcheck" --network none --user "$(id -u):$(id -g)" \
-  -v "$ROOT:/mnt:ro" -w /mnt "$IMAGE" -S warning -x -P SCRIPTDIR -- "${DATEIEN[@]}"
+pruefe() { # $1 Beschriftung, $2 "standard" oder "warning", Rest: Dateien
+  local text="$1" opt=(); [[ "$2" == warning ]] && opt=(-S warning); shift 2
+  (( $# > 0 )) || return 0
+  echo "bin/shellcheck: $# Dateien, $text" >&2
+  docker run --rm --network none --user "$(id -u):$(id -g)" \
+    -v "$ROOT:/mnt:ro" -w /mnt "$IMAGE" "${opt[@]}" -x -P SCRIPTDIR -- "$@"
+}
+
+rc=0; r2=0
+pruefe "Standard-Severity (v2/, server/, ci/)" standard "${STRENG[@]}" || rc=$?
+pruefe "ab warning (übrige)" warning "${WARNUNG[@]}" || r2=$?
+(( r2 > rc )) && rc=$r2
+exit "$rc"

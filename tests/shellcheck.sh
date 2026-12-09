@@ -8,10 +8,12 @@ GELAUFEN=0; FEHLER=0
 ok()  { GELAUFEN=$((GELAUFEN+1)); echo "PASS $1"; }
 nok() { GELAUFEN=$((GELAUFEN+1)); FEHLER=$((FEHLER+1)); echo "FAIL $1"; }
 BEFUND='cp -r a b'   # SC2336 (warning)
+STIL=$'x=`pwd`\necho "$x"'   # SC2006 (style)
 
-repo() { # $1 Name; danach Paare <pfad> <inhalt>; legt ein committetes Repo mit bin/shellcheck an
+repo() { # $1 Name; danach Paare <pfad> <inhalt>; legt ein committetes Repo mit bin/shellcheck und dem Image-Pin an
   local r="$T/$1"; shift
-  mkdir -p "$r/bin"; cp "$KIT/bin/shellcheck" "$r/bin/shellcheck"
+  mkdir -p "$r/bin" "$r/tools/shellcheck"; cp "$KIT/bin/shellcheck" "$r/bin/shellcheck"
+  cp "$KIT/tools/shellcheck/Dockerfile" "$r/tools/shellcheck/Dockerfile"
   while (( $# )); do mkdir -p "$r/$(dirname "$1")"; printf '%s\n' "$2" > "$r/$1"; shift 2; done
   git -C "$r" init -q; git -C "$r" add -A; git -C "$r" -c user.email=t@t -c user.name=t commit -qm c
   echo "$r"
@@ -33,6 +35,11 @@ exitcode "nicht committete Datei wird nicht geprüft" 0 \
   "$(r="$(repo untracked a.sh $'#!/usr/bin/env bash\ntrue')"; printf '#!/bin/sh\n%s\n' "$BEFUND" > "$r/neu.sh"; echo "$r")"
 exitcode "source wird relativ zum Skript verfolgt" 0 \
   "$(repo source s/a $'#!/usr/bin/env bash\n# shellcheck source=../lib/l.sh\n. /irgendwo/l.sh\necho "$wert"' lib/l.sh $'# shellcheck shell=bash\nexport wert=1')"
+exitcode "style-Befund unter v2/ (Standard-Severity)" 1 "$(repo stil-v2 v2/a.sh $'#!/usr/bin/env bash\n'"$STIL")"
+exitcode "style-Befund außerhalb von v2/, server/, ci/ (ab warning)" 0 "$(repo stil-sonst tests/a.sh $'#!/usr/bin/env bash\n'"$STIL")"
+exitcode "Dockerfile-Zeile ohne Digest" 2 \
+  "$(repo ohne-digest a.sh $'#!/usr/bin/env bash\ntrue' tools/shellcheck/Dockerfile 'FROM koalaman/shellcheck:v0.12.0')"
+exitcode "Dockerfile ohne FROM-Zeile" 2 "$(repo ohne-from a.sh $'#!/usr/bin/env bash\ntrue' tools/shellcheck/Dockerfile '# leer')"
 
 echo "----"; echo "gelaufen: $GELAUFEN, fehlgeschlagen: $FEHLER"
-[[ $FEHLER -eq 0 && $GELAUFEN -eq 9 ]] || { echo "ERWARTET: 9 Prüfungen, 0 Fehler"; exit 1; }
+[[ $FEHLER -eq 0 && $GELAUFEN -eq 13 ]] || { echo "ERWARTET: 13 Prüfungen, 0 Fehler"; exit 1; }
