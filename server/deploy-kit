@@ -232,7 +232,7 @@ stage_release() { # $1 = Eingang, $2 = Tag
   tar -xzf "$inbox/$APP-$tag.tar.gz" -C "$neu" --no-same-owner --no-same-permissions
   local meta="$neu/.deploy-kit/RELEASE"
   [[ -f "$meta" ]] || die "Artefakt ohne .deploy-kit/RELEASE" 34
-  grep -qx "app=$APP" "$meta" && grep -qx "tag=$tag" "$meta" || die "RELEASE passt nicht zu $APP $tag" 34
+  { grep -qx "app=$APP" "$meta" && grep -qx "tag=$tag" "$meta"; } || die "RELEASE passt nicht zu $APP $tag" 34
 
   local i pfad q obenauf schreibbar=()
   MAN_ART=(); MAN_PFAD=()
