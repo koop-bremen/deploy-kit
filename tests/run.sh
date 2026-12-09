@@ -7,6 +7,7 @@ T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 export DEPLOY_KIT_TESTMODE=1 DEPLOY_KIT_ETC="$T/etc" DEPLOY_KIT_LOCKDIR="$T/lock" DEPLOY_KIT_LOGDIR="$T/log" \
        DEPLOY_KIT_HEALTH_SLEEP=0 SOURCE_DATE_EPOCH=1700000000
 mkdir -p "$T"/{etc/demo,lock,log,srv/demo,out}
+chmod 0755 "$T/lock"  # Sperrverzeichnis: nur für den Eigentümer schreibbar (wie /run/deploy-kit)
 DK="$KIT/server/deploy-kit"
 GELAUFEN=0; FEHLER=0
 ok()   { GELAUFEN=$((GELAUFEN+1)); echo "PASS $1"; }
@@ -109,7 +110,8 @@ scheitert "Wrapper: rollback nicht erlaubt" 2 env SSH_ORIGINAL_COMMAND="rollback
 scheitert "Wrapper: Zusatzargumente abgelehnt" 2 env SSH_ORIGINAL_COMMAND="deploy demo v1.0.0 x" "$W" demo
 pruef "Wrapper: status erlaubt (Positivkontrolle)" env SSH_ORIGINAL_COMMAND="status demo" "$W" demo
 
-# 9. Symlinks unter shared/ und im Release: root folgt keinem (Exit 36), Erstbefüllung und bestehende Ziele wie bisher.
+# 9. Symlinks unter shared/ und im Release: root folgt keinem (Exit 36); Manifest vorab geprüft (Exit 34);
+#    Sperre (Exit 60); fehlende Rechte (Exit 37); Erstbefüllung und bestehende Ziele wie bisher.
 # Jeder Fall ist eine eigene App mit eigenem Manifest, damit kein Zustand aus einem anderen Fall mitspielt.
 app_neu() { # $1 App, $2 Manifest → baut und signiert $1 v1.0.0
   local a="$1" q="$T/p-$1"
@@ -139,18 +141,56 @@ pruef "Ziel ist Symlink ins Leere: Linkziel nicht angelegt" test ! -e "$T/linkzi
 
 app_neu sl-innen $'shared-dir content\nshared-file content/home/home.txt'
 mkdir -p "$T/srv/sl-innen/shared/content/home"; echo Redaktion > "$T/srv/sl-innen/shared/content/home/home.txt"
-scheitert "shared-file unter shared-dir (Weg im Release über Symlink): abgelehnt" 36 deploy_app sl-innen
+scheitert "Manifest: shared-file unter shared-dir abgelehnt" 34 deploy_app sl-innen
 pruef "shared-file unter shared-dir: Redaktionsinhalt erhalten" grep -qx Redaktion "$T/srv/sl-innen/shared/content/home/home.txt"
 
 app_neu sl-schreib $'shared-dir content\nwritable content/cache'
-scheitert "writable unter shared-dir: abgelehnt" 36 deploy_app sl-schreib
-pruef "writable unter shared-dir: nichts in shared/ angelegt" test ! -e "$T/srv/sl-schreib/shared/content/cache"
+scheitert "Manifest: writable unter shared-dir abgelehnt" 34 deploy_app sl-schreib
+pruef "writable unter shared-dir: nichts in shared/ angelegt" test ! -e "$T/srv/sl-schreib/shared/content"
+
+# Umgekehrte Reihenfolge (Prüfbericht Befunde 1 und 2): gleiches Ergebnis, Abbruch vor jeder Änderung.
+mkdir -p "$T/linkziel/d/cache"; echo geheim > "$T/linkziel/d/cache/datei"; chmod 0400 "$T/linkziel/d/cache/datei"
+app_neu sl-umgekehrt $'writable content/cache\nshared-dir content'
+mkdir -p "$T/srv/sl-umgekehrt/shared"; ln -s "$T/linkziel/d" "$T/srv/sl-umgekehrt/shared/content"
+scheitert "Manifest: writable vor shared-dir (umgekehrt) abgelehnt" 34 deploy_app sl-umgekehrt
+pruef "writable vor shared-dir: Rechte am Linkziel unverändert (0400)" test "$(stat -c %a "$T/linkziel/d/cache/datei")" = 400
+app_neu sl-umgekehrt2 $'shared-file content/home/home.txt\nshared-dir content'
+scheitert "Manifest: shared-file vor shared-dir (umgekehrt) abgelehnt" 34 deploy_app sl-umgekehrt2
+pruef "shared-file vor shared-dir: nichts in shared/ angelegt" test ! -e "$T/srv/sl-umgekehrt2/shared/content"
+
+# Fehlende Rechte unter shared/: eigener Exit 37, Meldung nennt das Verzeichnis
+app_neu sl-rechte 'shared-dir a/x'; mkdir -p "$T/srv/sl-rechte/shared/a"; chmod 0555 "$T/srv/sl-rechte/shared/a"
+deploy_app sl-rechte >/dev/null 2> "$T/rechte.err"; rc=$?
+pruef "shared/a nicht beschreibbar: abgelehnt (exit $rc, erwartet 37)" test $rc -eq 37
+pruef "shared/a nicht beschreibbar: Meldung nennt shared/a" grep -q "nicht anlegen: shared/a ist" "$T/rechte.err"
+chmod 0755 "$T/srv/sl-rechte/shared/a"; deploy_app sl-rechte >/dev/null 2>&1; rc=$?
+pruef "Positivkontrolle: mit Rechten deployt (exit $rc)" test $rc -eq 0
 
 echo wichtig > "$T/opfer"; app_neu sl-lock 'shared-dir content'; ln -s "$T/opfer" "$T/lock/deploy-kit-sl-lock.lock"
 scheitert "Sperrdatei ist Symlink: abgelehnt" 60 deploy_app sl-lock
 pruef "Sperrdatei ist Symlink: Linkziel unverändert" grep -qx wichtig "$T/opfer"
 rm "$T/lock/deploy-kit-sl-lock.lock"; deploy_app sl-lock >/dev/null 2>&1; rc=$?
 pruef "Positivkontrolle: ohne Symlink-Sperre deployt (exit $rc)" test $rc -eq 0
+
+bundle_cmd() { echo "tar -C $T/out/$1 -cf - $1-v1.0.0.tar.gz SHA256SUMS SHA256SUMS.sig | $DK deploy $1 v1.0.0"; }
+app_neu sl-fifo 'shared-dir content'; mkfifo "$T/lock/deploy-kit-sl-fifo.lock"
+scheitert "Sperrdatei ist FIFO: abgelehnt, kein Hängen" 60 timeout 20 bash -c "$(bundle_cmd sl-fifo)"
+rm "$T/lock/deploy-kit-sl-fifo.lock"; deploy_app sl-fifo >/dev/null 2>&1; rc=$?
+pruef "Positivkontrolle: ohne FIFO deployt (exit $rc)" test $rc -eq 0
+
+app_neu sl-belegt 'shared-dir content'
+: > "$T/lock/deploy-kit-sl-belegt.lock"; chmod 0644 "$T/lock/deploy-kit-sl-belegt.lock"
+exec 8>> "$T/lock/deploy-kit-sl-belegt.lock"; flock -n 8  # Sperre halten wie ein anderes Deployment
+DEPLOY_KIT_LOCK_WAIT=1 timeout 20 bash -c "$(bundle_cmd sl-belegt)" >/dev/null 2> "$T/belegt.err"; rc=$?
+exec 8>&-
+pruef "gehaltene Sperre: nach Zeitlimit abgebrochen (exit $rc, erwartet 60)" test $rc -eq 60
+pruef "gehaltene Sperre: Meldung nennt Zeitlimit" grep -q "seit 1 s von einem anderen Prozess gehalten" "$T/belegt.err"
+deploy_app sl-belegt >/dev/null 2>&1; rc=$?
+pruef "Positivkontrolle: freigegebene Sperre, deployt (exit $rc)" test $rc -eq 0
+
+app_neu sl-sperrdir 'shared-dir content'; mkdir -p "$T/lock-offen"; chmod 0777 "$T/lock-offen"
+scheitert "Sperrverzeichnis für andere beschreibbar: abgelehnt" 60 env DEPLOY_KIT_LOCKDIR="$T/lock-offen" bash -c "$(bundle_cmd sl-sperrdir)"
+pruef "Sperrverzeichnis für andere beschreibbar: keine Sperrdatei angelegt" test -z "$(ls -A "$T/lock-offen")"
 
 S="$T/srv/ok-neu"
 app_neu ok-neu $'shared-dir content\nshared-dir site/logs\nshared-file site/config/.salt\nwritable site/cache'
@@ -169,4 +209,4 @@ pruef "bestehendes Ziel (Symlink auf vorhandenes Verzeichnis): erfolgreich (exit
 pruef "bestehendes Ziel: Symlink und Inhalt unverändert" test "$(readlink "$T/srv/ok-extern/shared/content")" = "$T/extern/content" -a "$(cat "$T/extern/content/home/home.txt")" = Extern
 
 echo "----"; echo "gelaufen: $GELAUFEN, fehlgeschlagen: $FEHLER"
-[[ $FEHLER -eq 0 && $GELAUFEN -eq 52 ]] || { echo "ERWARTET: 52 Prüfungen, 0 Fehler"; exit 1; }
+[[ $FEHLER -eq 0 && $GELAUFEN -eq 66 ]] || { echo "ERWARTET: 66 Prüfungen, 0 Fehler"; exit 1; }
