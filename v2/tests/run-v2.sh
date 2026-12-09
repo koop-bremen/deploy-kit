@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Testläufe für deploy-kit v2 in Wegwerf-Containern (debian:13, Image <ordner>-test:local).
 #
-#   v2/tests/run-v2.sh [teil ...]   Teile: shellcheck 10-ssh 20-root 30-install 40-werkzeuge rot-gruen-1 … rot-gruen-4 (Standard: alle)
+#   v2/tests/run-v2.sh [teil ...]   Teile: shellcheck (= bin/shellcheck, ganzes Repo) 10-ssh 20-root 30-install 40-werkzeuge rot-gruen-1 … rot-gruen-4 (Standard: alle)
 #
 # Je Teil ein eigener `docker run --rm` (kein Netz, kein Port, Repo nur lesend), damit jeder Lauf kurz bleibt.
 # Vor jedem Lauf wird freier Arbeitsspeicher geprüft (Regel des Hosts: available >= 1200 MB).
@@ -26,12 +26,12 @@ warte_ram() {
 gesamt=0
 for teil in "${TEILE[@]}"; do
   warte_ram
+  if [[ "$teil" == shellcheck ]]; then  # einheitlicher Prüfbefehl für das ganze Repo (eigener gepinnter Container)
+    echo "==== $teil"; rc=0; "$KIT/bin/shellcheck" || rc=$?
+    echo "==== $teil: exit $rc"; (( rc == 0 )) || gesamt=1; continue
+  fi
   case "$teil" in
     rot-gruen-[1-4]) cmd=(/src/v2/tests/rot-gruen.sh "${teil#rot-gruen-}" 4) ;;
-    shellcheck) cmd=(shellcheck -x -P /src/v2/lib /src/v2/server/deploy-kit-v2 /src/v2/server/deploy-kit-ssh-v2
-                      /src/v2/server/install-v2.sh /src/v2/bin/deploy-kit-v2-manifest /src/v2/bin/deploy-kit-v2-sign
-                      /src/v2/lib/deploy-kit-v2-common.sh /src/v2/tests/run-v2.sh /src/v2/tests/rot-gruen.sh
-                      /src/v2/tests/helpers.bash) ;;
     *) [[ -f "$KIT/v2/tests/$teil.bats" ]] || { echo "unbekannter Teil $teil" >&2; exit 2; }
        cmd=(bats --print-output-on-failure "/src/v2/tests/$teil.bats") ;;
   esac

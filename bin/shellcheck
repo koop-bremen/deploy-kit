@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Einheitlicher shellcheck-Lauf für das ganze Repo (lokal, im Agenten-Worktree, in CI).
+#
+#   bin/shellcheck
+#
+# Prüft alle per `git ls-files` erfassten Shell-Dateien: Endung .sh oder .bash sowie Dateien ohne Endung mit
+# bash/sh-Shebang. Severity ab warning, `source` wird verfolgt (-x, Pfade relativ zum geprüften Skript).
+# Läuft im offiziellen shellcheck-Image, per Digest gepinnt (kein Netz, Repo nur lesend, eigener User).
+# Exit-Code = Exit-Code von shellcheck (0 = keine Befunde).
+set -euo pipefail
+
+# koalaman/shellcheck:v0.12.0 – Digest beim Aktualisieren mit `docker pull` + `docker inspect` neu ermitteln.
+IMAGE="koalaman/shellcheck:v0.12.0@sha256:58f379f5dc85dd049c9795f66706745f7cf9c8638f5149f4a5b87c0d42de4149"
+
+ROOT="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
+ORDNER="$(basename "$ROOT" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9_.\n-' '-')"
+
+DATEIEN=()
+while IFS= read -r -d '' f; do
+  [[ -f "$ROOT/$f" ]] || continue
+  name="${f##*/}"
+  case "$name" in
+    *.sh | *.bash) DATEIEN+=("$f") ;;
+    *.*) ;;
+    *) erste=""; IFS= read -r erste < "$ROOT/$f" || true
+       if [[ "$erste" =~ ^#!(/usr/bin/env[[:space:]]+|/[^[:space:]]*/)(ba)?sh([[:space:]]|$) ]]; then
+         DATEIEN+=("$f")
+       fi ;;
+  esac
+done < <(git -C "$ROOT" ls-files -z)
+
+(( ${#DATEIEN[@]} > 0 )) || { echo "bin/shellcheck: keine Shell-Dateien gefunden" >&2; exit 2; }
+echo "bin/shellcheck: ${#DATEIEN[@]} Dateien" >&2
+
+exec docker run --rm --name "$ORDNER-shellcheck" --network none --user "$(id -u):$(id -g)" \
+  -v "$ROOT:/mnt:ro" -w /mnt "$IMAGE" -S warning -x -P SCRIPTDIR -- "${DATEIEN[@]}"

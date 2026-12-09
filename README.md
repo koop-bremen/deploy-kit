@@ -71,7 +71,9 @@ templates/project/       Vorlagen für ein Projekt-Repo (Workflows, deploy/manif
 docs/UPDATES.md          Update- und Lieferketten-Strategie (Dependabot, OSV, npm-Härtung)
 tests/run.sh             Ende-zu-Ende-Test (66 Prüfungen, ohne root, ohne Netz)
 tests/run-root.sh        startet tests/root.sh als root im Wegwerf-Container (17 Prüfungen: runuser, chown, Sperre)
-tests/package.sh         Regressionstest ci/package.sh: App an der Wurzel und im Unterverzeichnis (18 Prüfungen)
+tests/package.sh         Regressionstest ci/package.sh: App an der Wurzel und im Unterverzeichnis (19 Prüfungen)
+tests/shellcheck.sh      Test für bin/shellcheck: Dateiauswahl und Exit-Code (9 Prüfungen, Docker)
+bin/shellcheck           shellcheck für alle Shell-Dateien des Repos (Docker-Image per Digest gepinnt)
 ```
 
 Serverlayout je App:
@@ -212,9 +214,13 @@ verfügbar ist, ist nicht geprüft). Andernfalls wird `ci/` pro Projekt kopiert.
 
 ```bash
 tests/run.sh      # erwartet: "gelaufen: 66, fehlgeschlagen: 0"
-tests/package.sh  # erwartet: "gelaufen: 18, fehlgeschlagen: 0"
+tests/package.sh  # erwartet: "gelaufen: 19, fehlgeschlagen: 0"
 tests/run-root.sh # Docker; erwartet: "gelaufen: 17, fehlgeschlagen: 0"
 ```
+
+Prüfen: `bin/shellcheck` – shellcheck (`-S warning -x`) für alle per `git ls-files` erfassten Shell-Dateien (`.sh`,
+`.bash`, ohne Endung mit bash/sh-Shebang) im gepinnten Image `koalaman/shellcheck`; Exit-Code ≠ 0 bei Befunden.
+Ausnahmen nur einzeln an der Stelle: `# shellcheck disable=SCxxxx  # Grund: …`. Test des Befehls: `tests/shellcheck.sh`.
 
 ## deploy-kit v2 (ab v2.0.0)
 
@@ -263,6 +269,6 @@ Anleitungen:
 Tests (Docker, kein Netz im Container, Repo nur lesend):
 
 ```bash
-v2/tests/run-v2.sh                        # shellcheck, alle bats-Dateien, Rot-Grün in vier Teilen
+v2/tests/run-v2.sh                        # bin/shellcheck (ganzes Repo), alle bats-Dateien, Rot-Grün in vier Teilen
 v2/tests/run-v2.sh 20-root rot-gruen-2    # einzelne Teile
 ```
