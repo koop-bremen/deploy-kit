@@ -42,7 +42,7 @@ jobs:
 
       - if: inputs.node_version != ''
         uses: actions/setup-node@v7
-        with: { node-version: "${{ inputs.node_version }}" }
+        with: { node-version: "${{ inputs.node_version }}", package-manager-cache: false }
 
       - name: Artefakt bauen
         env: { APP: "${{ inputs.app }}", TAG: "${{ github.ref_name }}", SRC: "${{ inputs.source_dir }}" }
