@@ -20,6 +20,11 @@ unter `v2/` ist unverändert. Belegt durch `tests/run.sh` (68 Prüfungen) und `t
   deploy-kit-Update; Verhalten unverändert.
 
 ### Sicherheit
+- Das Artefakt darf nur reguläre Dateien, Verzeichnisse und Symlinks enthalten (Prüfung vor dem Entpacken); Symlinks
+  müssen relativ sein und im Release bleiben. Sonst Exit 34, nichts aktiviert. Vorher entpackte root auch
+  Gerätedateien, FIFOs, Hardlinks und Symlinks nach außen. **Für Consumer:** Ein Release mit absolutem oder nach außen
+  zeigendem Symlink wird jetzt abgelehnt. `ci/package.sh` legt Hardlinks als normale Dateien ab
+  (`--hard-dereference`). Belegt durch `tests/run.sh` (77) und `tests/root.sh` (19).
 - `link_shared()`: Wird ein `shared-dir`/`shared-file` erstmals angelegt, laufen `mkdir` und die Erstbefüllung als
   `RUN_USER` (`runuser`), nicht mehr als root (`mkdir -p`, `chown`, `cp -a`, `chown -R`). Vorher wird geprüft, ob
   `shared/` selbst, ein Verzeichnis auf dem Weg oder das Ziel ein Symlink ist → Exit 36, nichts angelegt.

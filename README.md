@@ -52,7 +52,7 @@ git tag v1.4.0 && git push --tags  ──►  release.yml: ci/package.sh
 | Reproduzierbares Artefakt | `git archive` + feste mtime/Owner + `gzip -n`; in `tests/run.sh` geprüft |
 
 Exit-Codes: 2 Aufruf · 10 Konfiguration · 20 Signatur · 23 kein Schlüssel · 25 Rückschritt · 31 Bündel ·
-32 SHA256SUMS · 33 Prüfsumme · 34 Artefakt/Manifest (auch: Pfad unter einem `shared-dir`/`shared-file`) ·
+32 SHA256SUMS · 33 Prüfsumme · 34 Artefakt/Manifest (auch: Pfad unter einem `shared-dir`/`shared-file`, Gerätedatei, FIFO, Hardlink, Symlink nach außen) ·
 35 Tag mit anderem Inhalt · 36 Symlink unter `shared/` oder im Release-Pfad (nichts angelegt) ·
 37 unter `shared/` als `RUN_USER` nicht anlegbar (Meldung nennt das Verzeichnis) · 40 Backup/Hook · 41 Health ·
 42 Rollback · 60 Sperre (belegt nach Zeitlimit, oder Sperrverzeichnis/-datei nicht root-eigen, Symlink, FIFO).
@@ -69,8 +69,8 @@ ops/deploy-sign          deine Freigabe: prüfen, signieren, hochladen, Deploy s
 .github/workflows/       wiederverwendbare Workflows: release, deploy, deps-audit, dependabot-automerge
 templates/project/       Vorlagen für ein Projekt-Repo (Workflows, deploy/manifest, dependabot.yml, .npmrc)
 docs/UPDATES.md          Update- und Lieferketten-Strategie (Dependabot, OSV, npm-Härtung)
-tests/run.sh             Ende-zu-Ende-Test (68 Prüfungen, ohne root, ohne Netz)
-tests/run-root.sh        startet tests/root.sh als root im Wegwerf-Container (17 Prüfungen: runuser, chown, Sperre)
+tests/run.sh             Ende-zu-Ende-Test (77 Prüfungen, ohne root, ohne Netz)
+tests/run-root.sh        startet tests/root.sh als root im Wegwerf-Container (19 Prüfungen: runuser, chown, Sperre, Gerätedatei)
 tests/package.sh         Regressionstest ci/package.sh: App an der Wurzel und im Unterverzeichnis (19 Prüfungen)
 tests/shellcheck.sh      Test für bin/shellcheck: Dateiauswahl, Severity, Image-Pin und Exit-Code (15 Prüfungen, Docker)
 bin/shellcheck           shellcheck für alle Shell-Dateien des Repos (Image aus tools/shellcheck/Dockerfile)

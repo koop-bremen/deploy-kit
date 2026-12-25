@@ -222,5 +222,37 @@ scheitert "RELEASE mit fremder App abgelehnt" 34 deploy_app rel-app
 rel_fremd rel-tag rel-tag v9.9.9
 scheitert "RELEASE mit fremdem Tag abgelehnt" 34 deploy_app rel-tag
 
+# Artefakt-Inhalt: nur reguläre Dateien, Verzeichnisse und Symlinks, die im Release bleiben (PRUEF-03 B3).
+praepariert() { # $1 = Tag, ab $2 Einträge für tarmit.py → gebaut und signiert wie ein echtes Release
+  local tag="$1" o="$T/out/$1"; shift; mkdir -p "$o"
+  python3 -I "$KIT/tests/tarmit.py" "$T/out/v1.0.0/demo-v1.0.0.tar.gz" "$o/demo-$tag.tar.gz" "$tag" "$@"
+  (cd "$o" && sha256sum "demo-$tag.tar.gz" > SHA256SUMS)
+  ssh-keygen -q -Y sign -f "$T/op" -n deploy-kit "$o/SHA256SUMS"
+}
+abgelehnt() { # $1 = Name, $2 = Tag, ab $3 Einträge
+  local name="$1" tag="$2" vorher; shift 2; vorher="$(aktiv)"
+  praepariert "$tag" "$@"
+  alles "$tag" | "$DK" deploy demo "$tag" >/dev/null 2>&1; local rc=$?
+  pruef "$name: abgelehnt (exit $rc, erwartet 34), nichts angelegt oder umgeschaltet" \
+    test "$rc" -eq 34 -a "$(aktiv)" = "$vorher" -a ! -e "$T/srv/demo/releases/$tag" -a ! -e "$T/srv/demo/releases/.$tag.new"
+}
+abgelehnt "FIFO im Artefakt" v9.0.1 fifo:./public/rohr
+abgelehnt "Zeichengerät im Artefakt" v9.0.2 char:./public/null
+abgelehnt "Blockgerät im Artefakt" v9.0.3 block:./public/platte
+abgelehnt "Hardlink im Artefakt" v9.0.4 hard:./public/hart:./public/index.html
+abgelehnt "Symlink mit absolutem Ziel" v9.0.5 sym:./public/abs:/etc/passwd
+abgelehnt "Symlink relativ aus dem Release heraus" v9.0.6 sym:./public/raus:../../../shared
+abgelehnt "Symlink-Kette aus dem Release heraus" v9.0.7 sym:./public/hoch:.. sym:./public/raus:hoch/../draussen
+praepariert v9.1.0 sym:./public/start:index.html sym:./public/seiten:../content
+alles v9.1.0 | "$DK" deploy demo v9.1.0 >/dev/null 2>&1; rc=$?
+pruef "Gegenprobe: Symlinks innerhalb des Releases werden deployt (exit $rc)" \
+  test "$rc" -eq 0 -a "$(readlink "$T/srv/demo/current/public/start")" = index.html
+# Ein Build-Schritt kann Hardlinks erzeugen: ci/package.sh legt sie als normale Dateien ab.
+printf '#!/bin/sh\nln public/index.html public/kopie.html\n' > "$P/deploy/build.sh"; chmod +x "$P/deploy/build.sh"
+git -C "$P" add -A; baue v9.2.0 "vier"
+alles v9.2.0 | "$DK" deploy demo v9.2.0 >/dev/null 2>&1; rc=$?
+pruef "Hardlink im Build: Artefakt wird deployt, beide Dateien vorhanden (exit $rc)" \
+  test "$rc" -eq 0 -a -f "$T/srv/demo/current/public/kopie.html" -a -f "$T/srv/demo/current/public/index.html"
+
 echo "----"; echo "gelaufen: $GELAUFEN, fehlgeschlagen: $FEHLER"
-[[ $FEHLER -eq 0 && $GELAUFEN -eq 68 ]] || { echo "ERWARTET: 68 Prüfungen, 0 Fehler"; exit 1; }
+[[ $FEHLER -eq 0 && $GELAUFEN -eq 77 ]] || { echo "ERWARTET: 77 Prüfungen, 0 Fehler"; exit 1; }
