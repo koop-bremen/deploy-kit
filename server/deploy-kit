@@ -220,6 +220,19 @@ link_shared() { # $1 = Release-Verzeichnis, $2 = dir|file, $3 = Pfad (von pruefe
   ln -s "$ziel" "$rel/$pfad"
 }
 
+# Symlinks aus dem Artefakt: relativ und aufgelöst innerhalb des Releases. Absolute Ziele zeigten nach dem Umbenennen
+# von .<tag>.new ins Leere oder nach außen.
+symlinks_im_release() { # $1 = frisch entpacktes Release
+  local wurzel l ziel auf
+  wurzel="$(realpath -e -- "$1")"
+  while IFS= read -r -d '' l; do
+    ziel="$(readlink -- "$l")"
+    auf="$(realpath -m -- "$l" 2>/dev/null)" || auf=""
+    [[ "$ziel" != /* && "$auf/" == "$wurzel/"* ]] \
+      || die "Symlink im Artefakt zeigt aus dem Release: ${l#"$1"/} – nichts aktiviert" 34
+  done < <(find "$1" -type l -print0)
+}
+
 stage_release() { # $1 = Eingang, $2 = Tag
   local inbox="$1" tag="$2" neu="$BASE/releases/.$2.new" rel="$BASE/releases/$2"
   local summe; summe="$(cut -d' ' -f1 "$inbox/SHA256SUMS")"
@@ -228,8 +241,14 @@ stage_release() { # $1 = Eingang, $2 = Tag
       || die "releases/$tag existiert mit anderem Inhalt" 35
     log "releases/$tag bereits installiert und geprüft – wird wiederverwendet"; return 0
   fi
+  # Vor dem Entpacken (läuft als root): nur reguläre Dateien, Verzeichnisse und Symlinks – keine Geräte, FIFOs,
+  # Hardlinks.
+  local arten
+  arten="$(tar -tzvf "$inbox/$APP-$tag.tar.gz" | cut -c1 | sort -u | tr -d '\n')" || die "Artefakt ist kein tar.gz" 34
+  [[ "$arten" =~ ^[-dl]+$ ]] || die "Artefakt enthält Gerätedateien, FIFOs oder Hardlinks – nichts angelegt" 34
   rm -rf "$neu"; mkdir -p "$neu"
   tar -xzf "$inbox/$APP-$tag.tar.gz" -C "$neu" --no-same-owner --no-same-permissions
+  symlinks_im_release "$neu"
   local meta="$neu/.deploy-kit/RELEASE"
   [[ -f "$meta" ]] || die "Artefakt ohne .deploy-kit/RELEASE" 34
   { grep -qx "app=$APP" "$meta" && grep -qx "tag=$tag" "$meta"; } || die "RELEASE passt nicht zu $APP $tag" 34

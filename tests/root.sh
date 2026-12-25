@@ -107,5 +107,14 @@ rm -rf /opt/ziel; mkdir -m 0755 /opt/ziel
 pruef "Symlink nach der Prüfung: abgebrochen (exit $rc)" test $rc -ne 0
 pruef "Symlink nach der Prüfung: /opt/ziel leer" test -z "$(ls -A /opt/ziel)"
 
+# 6. Artefakt mit Gerätedatei: Nur root könnte sie wirklich anlegen (PRUEF-03 B3).
+app_neu r-geraet 'shared-dir content'
+g="$T/geraet"; mkdir "$g"; tar -xzf "$T/out/r-geraet/r-geraet-v1.0.0.tar.gz" -C "$g"; mknod "$g/public/null" c 1 3
+tar -C "$g" -czf "$T/out/r-geraet/r-geraet-v1.0.0.tar.gz" .
+(cd "$T/out/r-geraet" && sha256sum r-geraet-v1.0.0.tar.gz > SHA256SUMS && rm SHA256SUMS.sig)
+ssh-keygen -q -Y sign -f "$T/op" -n deploy-kit "$T/out/r-geraet/SHA256SUMS"
+scheitert "Zeichengerät im Artefakt als root: abgelehnt" 34 deploy_app r-geraet
+pruef "keine Gerätedatei angelegt" test -z "$(find /srv/r-geraet -type c)"
+
 echo "----"; echo "gelaufen: $GELAUFEN, fehlgeschlagen: $FEHLER"
-[[ $FEHLER -eq 0 && $GELAUFEN -eq 17 ]] || { echo "ERWARTET: 17 Prüfungen, 0 Fehler"; exit 1; }
+[[ $FEHLER -eq 0 && $GELAUFEN -eq 19 ]] || { echo "ERWARTET: 19 Prüfungen, 0 Fehler"; exit 1; }

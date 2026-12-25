@@ -62,7 +62,8 @@ if [[ -n "$VERBOTEN" ]]; then echo "verbotene Dateien im Artefakt:" >&2; echo "$
 printf 'app=%s\ntag=%s\ncommit=%s\nsource_date_epoch=%s\n' "$APP" "$TAG" "$COMMIT" "$SOURCE_DATE_EPOCH" > .deploy-kit/RELEASE
 
 ARCHIV="$APP-$TAG.tar.gz"
-tar --sort=name --mtime="@$SOURCE_DATE_EPOCH" --owner=0 --group=0 --numeric-owner -cf - . | gzip -n -9 > "$OUT/$ARCHIV"
+# Hardlinks (z. B. aus einem Build-Schritt) lehnt deploy-kit ab: als normale Dateien ablegen.
+tar --sort=name --mtime="@$SOURCE_DATE_EPOCH" --owner=0 --group=0 --numeric-owner --hard-dereference -cf - . | gzip -n -9 > "$OUT/$ARCHIV"
 (cd "$OUT" && sha256sum "$ARCHIV" > SHA256SUMS)
 echo "Artefakt: $OUT/$ARCHIV"
 cat "$OUT/SHA256SUMS"
